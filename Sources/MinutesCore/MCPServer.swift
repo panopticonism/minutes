@@ -4,20 +4,24 @@ import Foundation
 ///
 /// Privacy rules enforced here, not left to Claude:
 /// - The master switch (`SharedSettings.claudeAccess`) off → every tool call is refused.
-/// - Meetings marked "Hide from Claude" are invisible: not listed, not searchable, not readable, not writable.
+/// - Meetings marked "Hide from Claude", and every meeting in a folder marked so, are invisible: not listed, not
+///   searchable, not readable, not writable. Hidden folders are invisible too.
+/// - Claude can read folders but not create, rename, delete or move anything between them.
 /// - Writes are limited to a meeting's title and its Claude summary. Transcripts, the user's notes and audio
 ///   are never changed, and nothing can be deleted.
 public final class MCPServer {
     public static let modernVersion = "2026-07-28"
     public static let legacyVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-    public static let version = "0.1.0"
+    public static let version = "0.2.0"
 
     static let instructions = """
     Minutes holds the user's recorded meetings, transcribed on their Mac. In transcripts, "Me" is the user \
     (their microphone) and "Them" is everyone else (audio the computer played), so remote participants are not \
-    told apart. Timestamps count from the start of the meeting. Use list_meetings or search_meetings to find a \
-    meeting, then get_meeting to read it. Quote the transcript when answering, with timestamps. Only save a \
-    summary or title when the user asks for it.
+    told apart. Timestamps count from the start of the meeting. The user files meetings into folders by type \
+    (for example "Sales calls" or "1:1s"); list_folders shows them. Use list_meetings or search_meetings to find a \
+    meeting, then get_meeting to read it. For questions about a whole folder, use read_folder (summaries first; \
+    add transcripts when the answer needs detail), or search_meetings with the folder argument. Quote the \
+    transcript when answering, with timestamps. Only save a summary or title when the user asks for it.
     """
 
     let store: MeetingStore
@@ -121,14 +125,49 @@ public final class MCPServer {
     struct ToolError: Error { var message: String }
     struct Output { var text: String; var isError = false }
 
+    static let folderArg: [String: Any] = [
+        "type": "string",
+        "description": "Only meetings in this folder (name from list_folders, any case). \"Unfiled\" means meetings in no folder.",
+    ]
+
     static let tools: [[String: Any]] = [
         [
-            "name": "list_meetings",
-            "title": "List meetings",
-            "description": "List recorded meetings, newest first, with id, title, date, length and whether a summary exists.",
+            "name": "list_folders",
+            "title": "List folders",
+            "description": "List the folders the user groups meetings into, with how many meetings each holds and the newest meeting's date.",
+            "inputSchema": ["type": "object", "properties": [String: Any](), "additionalProperties": false],
+            "annotations": ["readOnlyHint": true, "openWorldHint": false],
+        ],
+        [
+            "name": "read_folder",
+            "title": "Read a folder",
+            "description": "Read the meetings in one folder at once, newest first, as markdown, to answer questions across them. Default sections: summary and notes; add transcript when you need what was actually said. Long folders are cut off with a note saying how many meetings were left out.",
             "inputSchema": [
                 "type": "object",
                 "properties": [
+                    "folder": folderArg,
+                    "sections": [
+                        "type": "array",
+                        "items": ["type": "string", "enum": ["summary", "notes", "transcript"]],
+                        "description": "Which parts of each meeting to include. Default: summary and notes.",
+                    ],
+                    "from": ["type": "string", "description": "Earliest day to include, YYYY-MM-DD (local time)."],
+                    "to": ["type": "string", "description": "Last day to include, YYYY-MM-DD (local time)."],
+                    "limit": ["type": "integer", "minimum": 1, "maximum": 100, "description": "Max meetings. Default 25."],
+                ],
+                "required": ["folder"],
+                "additionalProperties": false,
+            ],
+            "annotations": ["readOnlyHint": true, "openWorldHint": false],
+        ],
+        [
+            "name": "list_meetings",
+            "title": "List meetings",
+            "description": "List recorded meetings, newest first, with id, title, folder, date, length and whether a summary exists.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "folder": folderArg,
                     "from": ["type": "string", "description": "Earliest day to include, YYYY-MM-DD (local time)."],
                     "to": ["type": "string", "description": "Last day to include, YYYY-MM-DD (local time)."],
                     "limit": ["type": "integer", "minimum": 1, "maximum": 200, "description": "Default 20."],
@@ -164,6 +203,7 @@ public final class MCPServer {
                 "type": "object",
                 "properties": [
                     "query": ["type": "string", "description": "Words to look for."],
+                    "folder": folderArg,
                     "limit": ["type": "integer", "minimum": 1, "maximum": 50, "description": "Max meetings. Default 10."],
                 ],
                 "required": ["query"],
@@ -211,6 +251,8 @@ public final class MCPServer {
             return Output(text: "Claude access is turned off in the Minutes app (Settings → Claude). Ask the user to turn it on if they want you to read their meetings.", isError: true)
         }
         switch name {
+        case "list_folders": return listFolders()
+        case "read_folder": return try readFolder(args)
         case "list_meetings": return try listMeetings(args)
         case "get_meeting": return try getMeeting(args)
         case "search_meetings": return try searchMeetings(args)
@@ -220,25 +262,28 @@ public final class MCPServer {
         }
     }
 
-    var visibleMeetings: [Meeting] { store.meetings().filter { !$0.hiddenFromClaude } }
+    var visibleMeetings: [Meeting] { store.meetings(in: .all, includeHidden: false) }
+    var visibleFolders: [MeetingFolder] { store.folders().filter { !$0.hiddenFromClaude } }
 
-    /// Looks up a visible meeting. Hidden and missing meetings give the same answer.
-    func visibleMeeting(_ args: [String: Any]) throws -> Meeting {
-        guard let id = (args["id"] as? String)?.trimmingCharacters(in: .whitespaces), !id.isEmpty else {
-            throw ToolError(message: "Missing id")
+    /// Resolves the optional `folder` argument. Hidden and missing folders give the same answer.
+    func scope(_ args: [String: Any], required: Bool = false) throws -> FolderScope {
+        guard let raw = (args["folder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            if required { throw ToolError(message: "Missing folder. Use list_folders to see the folder names.") }
+            return .all
         }
-        if id == "latest" {
-            guard let m = visibleMeetings.first else { throw ToolError(message: "There are no meetings yet.") }
-            return m
+        if MeetingStore.fold(raw) == "unfiled" { return .unfiled }
+        let key = MeetingStore.fold(raw)
+        guard let f = visibleFolders.first(where: { MeetingStore.fold($0.name) == key || $0.id == raw }) else {
+            throw ToolError(message: "No folder named “\(raw)”. Use list_folders to see the folder names.")
         }
-        guard MeetingStore.isValidID(id), let m = store.meeting(id: id), !m.hiddenFromClaude else {
-            throw ToolError(message: "No meeting with id \(id). Use list_meetings or search_meetings to find ids.")
-        }
-        return m
+        return .folder(f.id)
     }
 
-    func listMeetings(_ args: [String: Any]) throws -> Output {
-        let limit = min(max(intArg(args["limit"]) ?? 20, 1), 200)
+    func folderName(of m: Meeting) -> String {
+        store.folder(of: m, in: store.folders())?.name ?? "Unfiled"
+    }
+
+    func dateRange(_ args: [String: Any]) throws -> (Date?, Date?) {
         let cal = Calendar.current
         var from: Date?, to: Date?
         if let s = args["from"] as? String {
@@ -249,7 +294,86 @@ public final class MCPServer {
             guard let d = Self.day(s) else { throw ToolError(message: "to must be YYYY-MM-DD") }
             to = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: d))
         }
-        let all = visibleMeetings.filter { m in
+        return (from, to)
+    }
+
+    func listFolders() -> Output {
+        let meetings = visibleMeetings
+        let folders = store.folders()
+        var lines: [String] = []
+        for f in visibleFolders {
+            let inside = meetings.filter { $0.folderID == f.id }
+            var line = "- \(f.name): \(inside.count) meeting\(inside.count == 1 ? "" : "s")"
+            if let newest = inside.first { line += ", newest \(TranscriptFormatter.dateLine(newest))" }
+            lines.append(line)
+        }
+        let unfiled = meetings.filter { store.folder(of: $0, in: folders) == nil }
+        if !unfiled.isEmpty { lines.append("- Unfiled: \(unfiled.count) meeting\(unfiled.count == 1 ? "" : "s") in no folder") }
+        guard !lines.isEmpty else { return Output(text: "There are no folders or meetings yet.") }
+        return Output(text: (visibleFolders.isEmpty ? "The user hasn't made any folders yet.\n" : "Folders:\n") + lines.joined(separator: "\n"))
+    }
+
+    /// Roughly 100k tokens of text; beyond this read_folder stops and says what it left out.
+    static let readFolderBudget = 400_000
+
+    func readFolder(_ args: [String: Any]) throws -> Output {
+        let scope = try scope(args, required: true)
+        let (from, to) = try dateRange(args)
+        let limit = min(max(intArg(args["limit"]) ?? 25, 1), 100)
+        var sections: Set<TranscriptFormatter.Section> = [.summary, .notes]
+        if let list = args["sections"] as? [String], !list.isEmpty {
+            sections = Set(list.compactMap(TranscriptFormatter.Section.init(rawValue:)))
+            if sections.isEmpty { throw ToolError(message: "sections may contain summary, notes and transcript") }
+        }
+        let name: String
+        switch scope {
+        case .folder(let id): name = store.meetingFolder(id: id)?.name ?? "Folder"
+        default: name = "Unfiled"
+        }
+        let all = store.meetings(in: scope, includeHidden: false).filter { m in
+            (from.map { m.startedAt >= $0 } ?? true) && (to.map { m.startedAt < $0 } ?? true)
+        }
+        guard !all.isEmpty else { return Output(text: "No meetings in \(name)\(from != nil || to != nil ? " in that date range" : "").") }
+        var out = "# \(name)\n\n\(all.count) meeting\(all.count == 1 ? "" : "s"), newest first.\n"
+        var included = 0
+        for m in all.prefix(limit) {
+            let part = "\n" + TranscriptFormatter.markdown(meeting: m, segments: store.transcript(id: m.id),
+                                                            notes: store.notes(id: m.id), summary: store.summary(id: m.id),
+                                                            sections: sections, folder: name, headingLevel: 2)
+            if included > 0 && out.utf8.count + part.utf8.count > Self.readFolderBudget { break }
+            out += part
+            included += 1
+        }
+        if included < all.count {
+            out += "\n---\n\(all.count - included) older meeting\(all.count - included == 1 ? " was" : "s were") left out"
+            out += included < min(limit, all.count)
+                ? " to keep this readable. Ask for fewer sections, a date range, or read single meetings with get_meeting."
+                : ". Raise limit or use a date range to see them."
+        }
+        return Output(text: out)
+    }
+
+    /// Looks up a visible meeting. Hidden and missing meetings give the same answer.
+    func visibleMeeting(_ args: [String: Any]) throws -> Meeting {
+        guard let id = (args["id"] as? String)?.trimmingCharacters(in: .whitespaces), !id.isEmpty else {
+            throw ToolError(message: "Missing id")
+        }
+        if id == "latest" {
+            guard let m = visibleMeetings.first else { throw ToolError(message: "There are no meetings yet.") }
+            return m
+        }
+        guard MeetingStore.isValidID(id), let m = store.meeting(id: id),
+              !store.isHiddenFromClaude(m, folders: store.folders()) else {
+            throw ToolError(message: "No meeting with id \(id). Use list_meetings or search_meetings to find ids.")
+        }
+        return m
+    }
+
+    func listMeetings(_ args: [String: Any]) throws -> Output {
+        let limit = min(max(intArg(args["limit"]) ?? 20, 1), 200)
+        let scope = try scope(args)
+        let (from, to) = try dateRange(args)
+        let all = store.meetings(in: scope, includeHidden: false).filter { m in
             (from.map { m.startedAt >= $0 } ?? true) && (to.map { m.startedAt < $0 } ?? true)
         }
         guard !all.isEmpty else { return Output(text: "No meetings found.") }
@@ -260,7 +384,7 @@ public final class MCPServer {
             var parts = [TranscriptFormatter.dateLine(m), "\(TranscriptFormatter.wordCount(segs)) words"]
             if m.endedAt == nil { parts.append("still recording") }
             parts.append(store.summary(id: m.id) == nil ? "no summary" : "has summary")
-            lines.append("- `\(m.id)` — \(m.title) — " + parts.joined(separator: ", "))
+            lines.append("- `\(m.id)` — \(m.title) — \(folderName(of: m)) — " + parts.joined(separator: ", "))
         }
         return Output(text: lines.joined(separator: "\n"))
     }
@@ -274,7 +398,7 @@ public final class MCPServer {
         }
         let text = TranscriptFormatter.markdown(meeting: m, segments: store.transcript(id: m.id),
                                                 notes: store.notes(id: m.id), summary: store.summary(id: m.id),
-                                                sections: sections)
+                                                sections: sections, folder: folderName(of: m))
         return Output(text: text)
     }
 
@@ -283,11 +407,11 @@ public final class MCPServer {
             throw ToolError(message: "Missing query")
         }
         let limit = min(max(intArg(args["limit"]) ?? 10, 1), 50)
-        let results = store.search(q, includeHidden: false)
+        let results = store.search(q, includeHidden: false, in: try scope(args))
         guard !results.isEmpty else { return Output(text: "No meetings mention “\(q)”.") }
         var out: [String] = []
         for r in results.prefix(limit) {
-            out.append("### \(r.meeting.title) (`\(r.meeting.id)`, \(TranscriptFormatter.dateLine(r.meeting)))")
+            out.append("### \(r.meeting.title) (`\(r.meeting.id)`, \(folderName(of: r.meeting)), \(TranscriptFormatter.dateLine(r.meeting)))")
             for h in r.hits {
                 switch h.place {
                 case .transcript:

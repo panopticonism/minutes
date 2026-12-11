@@ -66,6 +66,12 @@ final class RecordingSession {
         self.meeting = meeting
     }
 
+    /// Files the live meeting in another folder (the session writes meeting.json, so it must know).
+    func setFolder(_ folderID: String?) {
+        meeting.folderID = folderID
+        try? store.save(meeting)
+    }
+
     func rename(_ title: String) {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }

@@ -99,7 +99,7 @@ private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any]) ->
                                         "params": ["_meta": ["io.modelcontextprotocol/protocolVersion": MCPServer.modernVersion]]])!
         let result = r["result"] as! [String: Any]
         #expect(result["resultType"] as? String == "complete")
-        #expect((result["tools"] as! [Any]).count == 5)
+        #expect((result["tools"] as! [Any]).count == MCPServer.tools.count)
         let bad = server.handle(message: ["jsonrpc": "2.0", "id": "b", "method": "tools/list",
                                           "params": ["_meta": ["io.modelcontextprotocol/protocolVersion": "2099-01-01"]]])!
         #expect((bad["error"] as! [String: Any])["code"] as? Int == -32022)
@@ -182,5 +182,98 @@ private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any]) ->
         #expect(EchoFilter.clean([them, echo, reply]).map(\.text) == [them.text, reply.text])
         let later = Segment(speaker: .me, start: 60, end: 64, text: "Let's move the product launch to March.")
         #expect(!EchoFilter.isEcho(later, of: [them]))
+    }
+}
+
+@Suite struct FolderTests {
+    @Test func namesAreCheckedAndUnique() throws {
+        let store = try tempStore()
+        let sales = try store.createFolder(named: "  Sales calls ")
+        #expect(sales.name == "Sales calls")
+        #expect(throws: FolderError.duplicate("sales CALLS")) { try store.createFolder(named: "sales CALLS") }
+        #expect(throws: FolderError.reserved("Unfiled")) { try store.createFolder(named: "Unfiled") }
+        #expect(throws: FolderError.badName) { try store.createFolder(named: "   ") }
+        var renamed = sales
+        renamed.name = "Sales"
+        try store.updateFolder(renamed)
+        #expect(store.folders().map(\.name) == ["Sales"])
+    }
+
+    @Test func scopesFilterMeetings() throws {
+        let store = try tempStore()
+        let f = try store.createFolder(named: "1:1s")
+        let a = try sample(store, title: "Filed")
+        _ = try sample(store, title: "Loose")
+        try store.move(meetingID: a.id, toFolder: f.id)
+        #expect(store.meetings(in: .folder(f.id), includeHidden: true).map(\.title) == ["Filed"])
+        #expect(store.meetings(in: .unfiled, includeHidden: true).map(\.title) == ["Loose"])
+        #expect(store.search("budget", includeHidden: true, in: .folder(f.id)).map(\.meeting.title) == ["Filed"])
+    }
+
+    @Test func deletingAHiddenFolderKeepsItsMeetingsHidden() throws {
+        let store = try tempStore()
+        var f = try store.createFolder(named: "Personal")
+        f.hiddenFromClaude = true
+        try store.updateFolder(f)
+        let m = try sample(store, title: "Doctor")
+        try store.move(meetingID: m.id, toFolder: f.id)
+        try store.deleteFolder(id: f.id)
+        let after = try #require(store.meeting(id: m.id))
+        #expect(after.folderID == nil)
+        #expect(after.hiddenFromClaude)
+        #expect(store.meetings().count == 1) // the meeting itself is never deleted
+    }
+
+    @Test func hiddenFoldersAreInvisibleToClaude() throws {
+        let store = try tempStore()
+        var personal = try store.createFolder(named: "Personal")
+        personal.hiddenFromClaude = true
+        try store.updateFolder(personal)
+        let secret = try sample(store, title: "Doctor")
+        try store.move(meetingID: secret.id, toFolder: personal.id)
+        let server = MCPServer(store: store)
+
+        #expect(!call(server, "list_folders", [:]).text.contains("Personal"))
+        #expect(!call(server, "list_meetings", [:]).text.contains("Doctor"))
+        #expect(call(server, "search_meetings", ["query": "budget"]).text.contains("No meetings"))
+        #expect(call(server, "get_meeting", ["id": secret.id]).rpcError?.contains("No meeting") == true)
+        #expect(call(server, "read_folder", ["folder": "Personal"]).rpcError?.contains("No folder named") == true)
+        #expect(call(server, "save_summary", ["id": secret.id, "summary": "x"]).rpcError != nil)
+    }
+
+    @Test func claudeCanWorkPerFolder() throws {
+        let store = try tempStore()
+        let sales = try store.createFolder(named: "Sales calls")
+        let a = try sample(store, title: "Acme intro")
+        let b = try sample(store, title: "Standup")
+        try store.move(meetingID: a.id, toFolder: sales.id)
+        try store.saveSummary("Acme wants a pilot in Q1.", id: a.id)
+        let server = MCPServer(store: store)
+
+        let folders = call(server, "list_folders", [:]).text
+        #expect(folders.contains("Sales calls: 1 meeting"))
+        #expect(folders.contains("Unfiled: 1 meeting"))
+
+        let listed = call(server, "list_meetings", ["folder": "sales calls"]).text
+        #expect(listed.contains(a.id) && !listed.contains(b.id))
+        #expect(call(server, "list_meetings", ["folder": "Unfiled"]).text.contains(b.id))
+        #expect(call(server, "list_meetings", ["folder": "Nope"]).rpcError?.contains("No folder named") == true)
+
+        let read = call(server, "read_folder", ["folder": "Sales calls"]).text
+        #expect(read.contains("Acme wants a pilot"))
+        #expect(read.contains("ask finance"))          // notes are in by default
+        #expect(!read.contains("Can we move the launch")) // transcripts only on request
+        #expect(!read.contains("Standup"))
+        let withTranscript = call(server, "read_folder", ["folder": "Sales calls", "sections": ["transcript"]]).text
+        #expect(withTranscript.contains("Can we move the launch"))
+
+        let found = call(server, "search_meetings", ["query": "budget", "folder": "Sales calls"]).text
+        #expect(found.contains("Acme intro") && !found.contains("Standup"))
+        #expect(call(server, "get_meeting", ["id": a.id]).text.contains("folder: Sales calls"))
+    }
+
+    @Test func claudeCannotChangeFolders() {
+        let names = MCPServer.tools.compactMap { $0["name"] as? String }
+        #expect(names.allSatisfy { !$0.contains("move") && !$0.contains("delete") && !$0.contains("create") })
     }
 }

@@ -62,24 +62,35 @@ struct MeetingDetailView: View {
                 .foregroundStyle(Palette.ink)
                 .onSubmit(saveTitle)
             HStack(spacing: 10) {
-                if let meeting { Text(TranscriptFormatter.dateLine(meeting)).truncationMode(.middle) }
+                if let meeting {
+                    Menu {
+                        FolderMenuItems(meetingIDs: [meeting.id])
+                    } label: {
+                        Label(model.folder(of: meeting)?.name ?? "Unfiled", systemImage: "folder")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Move to another folder")
+                    Text("·")
+                    Text(TranscriptFormatter.dateLine(meeting)).truncationMode(.middle)
+                }
                 Text("·")
                 Text("\(TranscriptFormatter.wordCount(segments)) words").monospacedDigit()
-                if meeting?.hiddenFromClaude == true {
+                if let meeting, model.isHiddenFromClaude(meeting) {
                     Text("·")
                     Label("Hidden from Claude", systemImage: "eye.slash").labelStyle(.titleAndIcon)
                 }
-                Spacer(minLength: 12)
-                Picker("", selection: $tab) {
-                    ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
             }
             .font(.system(size: 12.5))
             .foregroundStyle(Palette.inkSecondary)
             .lineLimit(1)
+            Picker("", selection: $tab) {
+                ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .padding(.top, 4)
         }
         .padding(.horizontal, 22)
         .padding(.top, 18)
@@ -89,12 +100,15 @@ struct MeetingDetailView: View {
     @ToolbarContentBuilder
     private var toolbarItems: some ToolbarContent {
         ToolbarItemGroup {
-            Toggle(isOn: Binding(get: { meeting?.hiddenFromClaude ?? false }, set: setHidden)) {
-                Label("Hide from Claude", systemImage: (meeting?.hiddenFromClaude ?? false) ? "eye.slash.fill" : "eye")
+            let hiddenFolder = meeting.flatMap { model.folder(of: $0) }.flatMap { $0.hiddenFromClaude ? $0 : nil }
+            let hidden = (meeting?.hiddenFromClaude ?? false) || hiddenFolder != nil
+            Toggle(isOn: Binding(get: { hidden }, set: setHidden)) {
+                Label("Hide from Claude", systemImage: hidden ? "eye.slash.fill" : "eye")
             }
-            .help((meeting?.hiddenFromClaude ?? false)
-                  ? "Hidden from Claude: it can't list, search or read this meeting"
-                  : "Claude can read this meeting when you ask it to. Click to hide it.")
+            .disabled(hiddenFolder != nil)
+            .help(hiddenFolder.map { "Hidden from Claude because the folder “\($0.name)” is hidden" }
+                  ?? (hidden ? "Hidden from Claude: it can't list, search or read this meeting"
+                             : "Claude can read this meeting when you ask it to. Click to hide it."))
             Button {
                 copyAll()
             } label: {

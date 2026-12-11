@@ -30,7 +30,7 @@ A private alternative to Granola and MacWhisper. Audio never leaves the Mac: it'
 
 ## Capabilities and Constraints
 
-- Record / stop (⇧⌘R, window toolbar, menu-bar extra), live two-speaker transcript, notes, library grouped by day, full-text search, per-meeting "Hide from Claude", a global Claude access switch, move to Trash, copy as Markdown, Claude-written summaries.
+- Record / stop (⇧⌘R, window toolbar, menu-bar extra), live two-speaker transcript, notes, folders to group meetings by type (Claude can read a whole folder), library grouped by day, full-text search, per-meeting and per-folder "Hide from Claude", a global Claude access switch, move to Trash, copy as Markdown, Claude-written summaries.
 - Settings: transcription language, keep audio (off by default), experimental macOS echo cancellation (off by default).
 - Undecided: no calendar integration, no speaker diarization within "Them", no export besides copy.
 

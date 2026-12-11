@@ -60,20 +60,23 @@ public enum TranscriptFormatter {
 
     /// The whole meeting as markdown, for Claude or for copying.
     public static func markdown(meeting: Meeting, segments: [Segment], notes: String, summary: String?,
-                                sections: Set<Section> = Set(Section.allCases)) -> String {
-        var out = "# \(meeting.title)\n\n"
+                                sections: Set<Section> = Set(Section.allCases), folder: String? = nil,
+                                headingLevel: Int = 1) -> String {
+        let h = String(repeating: "#", count: max(1, min(headingLevel, 4)))
+        var out = "\(h) \(meeting.title)\n\n"
         out += "- id: `\(meeting.id)`\n- when: \(dateLine(meeting))\n"
+        out += "- folder: \(folder ?? "Unfiled")\n"
         if meeting.endedAt == nil { out += "- status: still recording\n" }
         out += "- speakers: \"Me\" is the user (microphone); \"Them\" is everyone else (computer audio)\n"
         if sections.contains(.summary) {
-            out += "\n## Summary\n\n" + (summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "_No summary saved yet._") + "\n"
+            out += "\n\(h)# Summary\n\n" + (summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "_No summary saved yet._") + "\n"
         }
         if sections.contains(.notes) {
             let n = notes.trimmingCharacters(in: .whitespacesAndNewlines)
-            out += "\n## User's notes\n\n" + (n.isEmpty ? "_None._" : n) + "\n"
+            out += "\n\(h)# User's notes\n\n" + (n.isEmpty ? "_None._" : n) + "\n"
         }
         if sections.contains(.transcript) {
-            out += "\n## Transcript\n\n" + (segments.isEmpty ? "_Empty._" : transcriptText(segments)) + "\n"
+            out += "\n\(h)# Transcript\n\n" + (segments.isEmpty ? "_Empty._" : transcriptText(segments)) + "\n"
         }
         return out
     }

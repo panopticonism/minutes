@@ -4,6 +4,7 @@ import Foundation
 ///
 ///     ~/Library/Application Support/Minutes/
 ///       settings.json
+///       folders.json       [MeetingFolder]; meetings point at one by `folderID`
 ///       Meetings/2026-12-11-143005/
 ///         meeting.json     metadata
 ///         transcript.json  [Segment]
@@ -56,7 +57,7 @@ public final class MeetingStore: @unchecked Sendable {
 
     // MARK: Meetings
 
-    public func createMeeting(startedAt: Date = Date(), title: String? = nil) throws -> Meeting {
+    public func createMeeting(startedAt: Date = Date(), title: String? = nil, folderID: String? = nil) throws -> Meeting {
         try ensureDirectories()
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -69,7 +70,7 @@ public final class MeetingStore: @unchecked Sendable {
             n += 1
         }
         try fm.createDirectory(at: try folder(for: id), withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        let meeting = Meeting(id: id, title: title ?? Self.defaultTitle(for: startedAt), startedAt: startedAt)
+        let meeting = Meeting(id: id, title: title ?? Self.defaultTitle(for: startedAt), startedAt: startedAt, folderID: folderID)
         try save(meeting)
         return meeting
     }
@@ -148,6 +149,99 @@ public final class MeetingStore: @unchecked Sendable {
         try write(Self.encoder.encode(settings), to: settingsURL)
     }
 
+    // MARK: Folders
+
+    public var foldersURL: URL { root.appendingPathComponent("folders.json") }
+
+    /// Names that would be confusing next to the app's own rows (and to Claude, which addresses folders by name).
+    public static let reservedFolderNames = ["unfiled", "all meetings", "all"]
+
+    /// All folders, sorted by name the way Finder sorts.
+    public func folders() -> [MeetingFolder] {
+        guard let data = try? Data(contentsOf: foldersURL),
+              let list = try? Self.decoder.decode([MeetingFolder].self, from: data) else { return [] }
+        return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    public func saveFolders(_ folders: [MeetingFolder]) throws {
+        try ensureDirectories()
+        try write(Self.encoder.encode(folders), to: foldersURL)
+    }
+
+    public func meetingFolder(id: String) -> MeetingFolder? { folders().first { $0.id == id } }
+
+    /// Case- and accent-insensitive lookup by name.
+    public func meetingFolder(named name: String) -> MeetingFolder? {
+        let key = Self.fold(name.trimmingCharacters(in: .whitespacesAndNewlines))
+        return folders().first { Self.fold($0.name) == key }
+    }
+
+    /// Trims and checks a folder name: 1–80 characters, one line, not reserved, not already used by another folder.
+    public func validatedFolderName(_ name: String, excluding id: String? = nil) throws -> String {
+        let n = name.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty, n.count <= 80 else { throw FolderError.badName }
+        guard !Self.reservedFolderNames.contains(Self.fold(n)) else { throw FolderError.reserved(n) }
+        if let other = meetingFolder(named: n), other.id != id { throw FolderError.duplicate(n) }
+        return n
+    }
+
+    @discardableResult
+    public func createFolder(named name: String) throws -> MeetingFolder {
+        let folder = MeetingFolder(name: try validatedFolderName(name))
+        try saveFolders(folders() + [folder])
+        return folder
+    }
+
+    public func updateFolder(_ folder: MeetingFolder) throws {
+        var f = folder
+        f.name = try validatedFolderName(folder.name, excluding: folder.id)
+        var list = folders()
+        guard let i = list.firstIndex(where: { $0.id == f.id }) else { throw FolderError.notFound }
+        list[i] = f
+        try saveFolders(list)
+    }
+
+    /// Removes the folder; its meetings become unfiled, never deleted. Meetings of a folder that was hidden from
+    /// Claude stay hidden individually, so deleting a folder never exposes anything.
+    public func deleteFolder(id: String) throws {
+        guard let folder = meetingFolder(id: id) else { throw FolderError.notFound }
+        for var m in meetings() where m.folderID == id {
+            m.folderID = nil
+            if folder.hiddenFromClaude { m.hiddenFromClaude = true }
+            try save(m)
+        }
+        try saveFolders(folders().filter { $0.id != id })
+    }
+
+    public func move(meetingID: String, toFolder folderID: String?) throws {
+        guard var m = meeting(id: meetingID) else { throw StoreError.invalidID(meetingID) }
+        if let folderID, meetingFolder(id: folderID) == nil { throw FolderError.notFound }
+        m.folderID = folderID
+        try save(m)
+    }
+
+    /// True when Claude must not see the meeting: hidden itself, or filed in a hidden folder.
+    public func isHiddenFromClaude(_ m: Meeting, folders: [MeetingFolder]) -> Bool {
+        m.hiddenFromClaude || (m.folderID.flatMap { id in folders.first { $0.id == id } }?.hiddenFromClaude ?? false)
+    }
+
+    /// The folder a meeting is effectively in (nil for unfiled, including a dangling folder id).
+    public func folder(of m: Meeting, in folders: [MeetingFolder]) -> MeetingFolder? {
+        m.folderID.flatMap { id in folders.first { $0.id == id } }
+    }
+
+    public func meetings(in scope: FolderScope, includeHidden: Bool) -> [Meeting] {
+        let folders = folders()
+        return meetings().filter { m in
+            guard includeHidden || !isHiddenFromClaude(m, folders: folders) else { return false }
+            switch scope {
+            case .all: return true
+            case .unfiled: return folder(of: m, in: folders) == nil
+            case .folder(let id): return folder(of: m, in: folders)?.id == id
+            }
+        }
+    }
+
     // MARK: Search
 
     public struct Hit: Sendable, Hashable {
@@ -164,7 +258,7 @@ public final class MeetingStore: @unchecked Sendable {
     }
 
     /// Case- and accent-insensitive: a line matches when it contains every word of the query.
-    public func search(_ query: String, includeHidden: Bool, maxHitsPerMeeting: Int = 5) -> [SearchResult] {
+    public func search(_ query: String, includeHidden: Bool, in scope: FolderScope = .all, maxHitsPerMeeting: Int = 5) -> [SearchResult] {
         let terms = query.split(whereSeparator: \.isWhitespace).map { Self.fold(String($0)) }.filter { !$0.isEmpty }
         guard !terms.isEmpty else { return [] }
         func matches(_ text: String) -> Bool {
@@ -172,7 +266,7 @@ public final class MeetingStore: @unchecked Sendable {
             return terms.allSatisfy { t.contains($0) }
         }
         var results: [SearchResult] = []
-        for m in meetings() where includeHidden || !m.hiddenFromClaude {
+        for m in meetings(in: scope, includeHidden: includeHidden) {
             var hits: [Hit] = []
             if matches(m.title) { hits.append(Hit(place: .title, snippet: m.title)) }
             if let s = summary(id: m.id) {
@@ -214,6 +308,19 @@ public final class MeetingStore: @unchecked Sendable {
         d.dateDecodingStrategy = .iso8601
         return d
     }()
+}
+
+public enum FolderError: LocalizedError, Equatable {
+    case badName, reserved(String), duplicate(String), notFound
+
+    public var errorDescription: String? {
+        switch self {
+        case .badName: "A folder name needs 1 to 80 characters."
+        case .reserved(let n): "“\(n)” is reserved. Pick another name."
+        case .duplicate(let n): "There's already a folder called “\(n)”."
+        case .notFound: "That folder no longer exists."
+        }
+    }
 }
 
 public enum StoreError: LocalizedError {

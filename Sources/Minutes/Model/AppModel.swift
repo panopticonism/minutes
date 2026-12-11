@@ -6,6 +6,9 @@ import Observation
 final class AppModel {
     let store = MeetingStore()
     private(set) var meetings: [Meeting] = []
+    private(set) var folders: [MeetingFolder] = []
+    /// The folders column: which meetings the middle column shows, and where new recordings are filed.
+    var scope: FolderScope? = .all
     var selection: String?
     private(set) var recording: RecordingSession?
     private(set) var isStarting = false
@@ -39,6 +42,8 @@ final class AppModel {
 
     func reload() {
         meetings = store.meetings()
+        folders = store.folders()
+        if case .folder(let id) = scope, !folders.contains(where: { $0.id == id }) { scope = .all }
     }
 
     private func externalChange() {
@@ -48,6 +53,77 @@ final class AppModel {
     }
 
     func meeting(id: String) -> Meeting? { meetings.first { $0.id == id } }
+
+    // MARK: Folders
+
+    func folder(of m: Meeting) -> MeetingFolder? { store.folder(of: m, in: folders) }
+    func folder(id: String) -> MeetingFolder? { folders.first { $0.id == id } }
+    func isHiddenFromClaude(_ m: Meeting) -> Bool { store.isHiddenFromClaude(m, folders: folders) }
+
+    func meetings(in scope: FolderScope) -> [Meeting] {
+        switch scope {
+        case .all: meetings
+        case .unfiled: meetings.filter { folder(of: $0) == nil }
+        case .folder(let id): meetings.filter { folder(of: $0)?.id == id }
+        }
+    }
+
+    func title(of scope: FolderScope) -> String {
+        switch scope {
+        case .all: "All Meetings"
+        case .unfiled: "Unfiled"
+        case .folder(let id): folder(id: id)?.name ?? "Folder"
+        }
+    }
+
+    /// Creates a folder and selects it. Returns an error message for the name field, or nil on success.
+    @discardableResult
+    func createFolder(named name: String) -> String? {
+        do {
+            let f = try store.createFolder(named: name)
+            reload()
+            scope = .folder(f.id)
+            return nil
+        } catch { return error.localizedDescription }
+    }
+
+    @discardableResult
+    func renameFolder(_ id: String, to name: String) -> String? {
+        guard var f = folder(id: id) else { return FolderError.notFound.localizedDescription }
+        f.name = name
+        do { try store.updateFolder(f); reload(); return nil }
+        catch { return error.localizedDescription }
+    }
+
+    func setFolderHidden(_ id: String, _ hidden: Bool) {
+        guard var f = folder(id: id) else { return }
+        f.hiddenFromClaude = hidden
+        do { try store.updateFolder(f); reload(); revision += 1 }
+        catch { errorMessage = error.localizedDescription }
+    }
+
+    func deleteFolder(_ id: String) {
+        do {
+            try store.deleteFolder(id: id)
+            if scope == .folder(id) { scope = .all }
+            reload()
+            revision += 1
+        } catch { errorMessage = "Couldn't delete the folder: \(error.localizedDescription)" }
+    }
+
+    func move(_ meetingIDs: [String], to folderID: String?) {
+        do {
+            for id in meetingIDs {
+                if let session = recording, session.meeting.id == id {
+                    session.setFolder(folderID) // the session writes its own copy of meeting.json
+                } else {
+                    try store.move(meetingID: id, toFolder: folderID)
+                }
+            }
+            reload()
+            revision += 1
+        } catch { errorMessage = "Couldn't move the meeting: \(error.localizedDescription)" }
+    }
 
     // MARK: Recording
 
@@ -62,7 +138,10 @@ final class AppModel {
         isStarting = true
         defer { isStarting = false }
         do {
-            let meeting = try store.createMeeting()
+            // File the new recording in the folder that's open, if any.
+            var folderID: String?
+            if case .folder(let id) = scope { folderID = id }
+            let meeting = try store.createMeeting(folderID: folderID)
             let session = RecordingSession(store: store, meeting: meeting)
             recording = session
             reload()

@@ -1,0 +1,335 @@
+import MinutesCore
+import SwiftUI
+
+// MARK: - Folders column (the tinted envelope shell)
+
+struct FoldersColumn: View {
+    @Environment(AppModel.self) private var model
+    @State private var naming: FolderNaming?
+
+    var body: some View {
+        ZStack {
+            TintPattern().ignoresSafeArea()
+            list
+                .environment(\.colorScheme, .dark) // white text and selection on the cobalt ground
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button {
+                naming = FolderNaming(folderID: nil, name: "")
+            } label: {
+                Label("New Folder", systemImage: "folder.badge.plus")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Palette.onCobalt)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .help("Make a folder to group meetings by type")
+        }
+        .sheet(item: $naming) { FolderNameSheet(naming: $0) }
+    }
+
+    private var list: some View {
+        @Bindable var model = model
+        return List(selection: $model.scope) {
+            Section {
+                ScopeRow(scope: .all, symbol: "tray.full", count: model.meetings.count)
+                    .tag(FolderScope.all)
+                if !model.folders.isEmpty {
+                    ScopeRow(scope: .unfiled, symbol: "tray", count: model.meetings(in: .unfiled).count)
+                        .tag(FolderScope.unfiled)
+                }
+            }
+            Section {
+                if model.folders.isEmpty {
+                    Text("Group meetings by type, like “Sales calls” or “1:1s”. Then ask Claude about a whole folder.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Palette.onCobaltSecondary)
+                        .padding(.vertical, 2)
+                        .selectionDisabled()
+                }
+                ForEach(model.folders) { f in
+                    ScopeRow(scope: .folder(f.id), symbol: "folder", count: model.meetings(in: .folder(f.id)).count,
+                             hidden: f.hiddenFromClaude)
+                        .tag(FolderScope.folder(f.id))
+                        .dropDestination(for: String.self) { ids, _ in
+                            model.move(ids, to: f.id)
+                            return true
+                        }
+                        .contextMenu {
+                            Button("Rename…") { naming = FolderNaming(folderID: f.id, name: f.name) }
+                            Toggle("Hide from Claude", isOn: Binding(get: { f.hiddenFromClaude },
+                                                                     set: { model.setFolderHidden(f.id, $0) }))
+                            Divider()
+                            Button("Delete Folder…", role: .destructive) { naming = nil; confirmDelete = f }
+                        }
+                }
+            } header: {
+                Text("Folders")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Palette.onCobaltSecondary)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .tint(Palette.selectionOnCobalt)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Wordmark()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.top, 6)
+                .padding(.bottom, 8)
+        }
+        .confirmationDialog(confirmDelete.map { "Delete the folder “\($0.name)”?" } ?? "",
+                            isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
+                            presenting: confirmDelete) { f in
+            Button("Delete Folder", role: .destructive) { model.deleteFolder(f.id) }
+        } message: { f in
+            Text(f.hiddenFromClaude
+                 ? "Its meetings move to Unfiled and stay hidden from Claude. No meetings are deleted."
+                 : "Its meetings move to Unfiled. No meetings are deleted.")
+        }
+    }
+
+    @State private var confirmDelete: MeetingFolder?
+}
+
+/// One row in the folders column: All Meetings, Unfiled, or a folder. Dropping meetings onto a folder files them.
+private struct ScopeRow: View {
+    @Environment(AppModel.self) private var model
+    let scope: FolderScope
+    let symbol: String
+    let count: Int
+    var hidden = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 13))
+                .foregroundStyle(Palette.onCobaltSecondary)
+                .frame(width: 18)
+            Text(model.title(of: scope))
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Palette.onCobalt)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if hidden { TintChip().help("Hidden from Claude, with every meeting in it") }
+            Text("\(count)")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(Palette.onCobaltSecondary)
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct FolderNaming: Identifiable {
+    var id: String { folderID ?? "new" }
+    var folderID: String?
+    var name: String
+}
+
+/// New Folder / Rename: one field, with the store's own validation message under it.
+struct FolderNameSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State var naming: FolderNaming
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(naming.folderID == nil ? "New Folder" : "Rename Folder")
+                .font(.headline)
+            TextField("Name, e.g. Sales calls", text: $naming.name)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 300)
+                .onSubmit(save)
+            if let problem {
+                Text(problem).font(.callout).foregroundStyle(Palette.vermilion)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(naming.folderID == nil ? "Create" : "Rename", action: save)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(naming.name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(20)
+    }
+
+    private func save() {
+        let error = naming.folderID.map { model.renameFolder($0, to: naming.name) } ?? model.createFolder(named: naming.name)
+        if let error { problem = error } else { dismiss() }
+    }
+}
+
+// MARK: - Meetings column
+
+struct MeetingsColumn: View {
+    @Environment(AppModel.self) private var model
+    @Binding var query: String
+
+    private var scope: FolderScope { model.scope ?? .all }
+    private var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    var body: some View {
+        @Bindable var model = model
+        List(selection: $model.selection) {
+            if isSearching {
+                let results = model.store.search(query, includeHidden: true, in: scope, maxHitsPerMeeting: 1)
+                if results.isEmpty {
+                    Text(scope == .all ? "No meetings mention “\(query)”." : "No meetings in \(model.title(of: scope)) mention “\(query)”.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.inkSecondary)
+                        .selectionDisabled()
+                }
+                ForEach(results, id: \.meeting.id) { r in
+                    VStack(alignment: .leading, spacing: 3) {
+                        MeetingRow(meeting: r.meeting, showFolder: scope == .all)
+                        if let hit = r.hits.first, hit.place != .title {
+                            Text(hit.snippet)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Palette.inkSecondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .tag(r.meeting.id)
+                    .draggable(r.meeting.id)
+                }
+            } else {
+                ForEach(groups, id: \.day) { group in
+                    Section {
+                        ForEach(group.meetings) { m in
+                            MeetingRow(meeting: m, showFolder: scope == .all)
+                                .tag(m.id)
+                                .draggable(m.id)
+                        }
+                    } header: {
+                        Text(group.title)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Palette.inkSecondary)
+                    }
+                }
+                if model.meetings(in: scope).isEmpty {
+                    Text(emptyText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.inkSecondary)
+                        .padding(.top, 4)
+                        .selectionDisabled()
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Palette.paperRaised)
+        .navigationTitle(model.title(of: scope))
+        .onChange(of: model.scope) {
+            // Keep the open meeting only if it's in the folder just chosen (a live recording always stays).
+            if let id = model.selection, model.recording?.meeting.id != id,
+               !model.meetings(in: scope).contains(where: { $0.id == id }) {
+                model.selection = nil
+            }
+        }
+        .searchable(text: $query, placement: .sidebar,
+                    prompt: scope == .all ? "Search meetings" : "Search \(model.title(of: scope))")
+        .contextMenu(forSelectionType: String.self) { ids in
+            if !ids.isEmpty {
+                Menu("Move to Folder") { FolderMenuItems(meetingIDs: Array(ids)) }
+            }
+            if let id = ids.first, ids.count == 1, model.recording?.meeting.id != id {
+                Button("Show in Finder") { model.revealInFinder(id) }
+                Divider()
+                Button("Move to Trash", role: .destructive) { model.trash(id) }
+            }
+        }
+    }
+
+    private var emptyText: String {
+        switch scope {
+        case .all: "Meetings you record appear here."
+        case .unfiled: "Every meeting is in a folder."
+        case .folder: "Nothing here yet. Drag meetings onto the folder, or record while it's open to file new meetings here."
+        }
+    }
+
+    private struct DayGroup { var day: Date; var title: String; var meetings: [Meeting] }
+
+    private var groups: [DayGroup] {
+        let cal = Calendar.current
+        let byDay = Dictionary(grouping: model.meetings(in: scope)) { cal.startOfDay(for: $0.startedAt) }
+        return byDay.keys.sorted(by: >).map { day in
+            let title: String
+            if cal.isDateInToday(day) { title = "Today" }
+            else if cal.isDateInYesterday(day) { title = "Yesterday" }
+            else { title = day.formatted(.dateTime.weekday(.wide).day().month(.wide)) }
+            return DayGroup(day: day, title: title, meetings: byDay[day]!)
+        }
+    }
+}
+
+struct MeetingRow: View {
+    @Environment(AppModel.self) private var model
+    let meeting: Meeting
+    var showFolder = false
+
+    private var isLive: Bool { model.recording?.meeting.id == meeting.id }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(isLive ? model.recording!.meeting.title : meeting.title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    if isLive {
+                        Circle().fill(Palette.vermilion).frame(width: 6, height: 6)
+                    }
+                    Text(subtitle)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(Palette.inkSecondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            if model.isHiddenFromClaude(meeting) {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.inkTertiary)
+                    .help("Hidden from Claude")
+                    .accessibilityLabel("Hidden from Claude")
+            }
+        }
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var subtitle: String {
+        var s = meeting.startedAt.formatted(date: .omitted, time: .shortened)
+        if let d = meeting.duration { s += " · " + TranscriptFormatter.duration(d) }
+        else if isLive { s += " · recording" }
+        if showFolder, let f = model.folder(of: meeting) { s += " · " + f.name }
+        return s
+    }
+}
+
+/// The items of a "Move to Folder" menu: every folder plus Unfiled; a check marks where a single meeting is now.
+struct FolderMenuItems: View {
+    @Environment(AppModel.self) private var model
+    let meetingIDs: [String]
+
+    private var current: String?? {
+        guard meetingIDs.count == 1, let m = model.meeting(id: meetingIDs[0]) else { return .none }
+        return .some(model.folder(of: m)?.id)
+    }
+
+    var body: some View {
+        ForEach(model.folders) { f in
+            Toggle(f.name, isOn: Binding(get: { current == .some(f.id) }, set: { _ in model.move(meetingIDs, to: f.id) }))
+        }
+        if !model.folders.isEmpty { Divider() }
+        Toggle("Unfiled", isOn: Binding(get: { current == .some(nil) }, set: { _ in model.move(meetingIDs, to: nil) }))
+    }
+}

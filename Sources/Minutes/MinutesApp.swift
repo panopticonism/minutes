@@ -27,7 +27,7 @@ struct MinutesApp: App {
                 .environment(model)
                 .tint(Palette.accent)
                 .modifier(AppearanceModifier())
-                .frame(minWidth: 860, minHeight: 540)
+                .frame(minWidth: 960, minHeight: 560)
                 .onAppear { delegate.model = model }
         }
         .defaultSize(width: 1100, height: 720)
