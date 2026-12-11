@@ -25,6 +25,8 @@ struct MinutesApp: App {
         Window("Minutes", id: "main") {
             ContentView()
                 .environment(model)
+                .tint(Palette.accent)
+                .modifier(AppearanceModifier())
                 .frame(minWidth: 860, minHeight: 540)
                 .onAppear { delegate.model = model }
         }
@@ -35,6 +37,12 @@ struct MinutesApp: App {
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                     .disabled(model.isStarting)
             }
+            CommandGroup(after: .sidebar) {
+                Button(model.curtainDrawn ? "Open Curtain" : "Draw Curtain") {
+                    withAnimation(.easeOut(duration: 0.22)) { model.curtainDrawn.toggle() }
+                }
+                .keyboardShortcut("p", modifiers: [.command, .option])
+            }
         }
 
         MenuBarExtra {
@@ -44,7 +52,7 @@ struct MinutesApp: App {
         }
 
         Settings {
-            SettingsView().environment(model)
+            SettingsView().environment(model).tint(Palette.accent).modifier(AppearanceModifier())
         }
     }
 }
@@ -69,7 +77,8 @@ struct MenuBarLabel: View {
     var body: some View {
         if let session = model.recording {
             Image(systemName: "record.circle.fill")
-            Text(TranscriptFormatter.timestamp(session.elapsed))
+            // With the curtain drawn the menu bar stays quiet too: no running timer on a shared screen.
+            if !model.curtainDrawn { Text(TranscriptFormatter.timestamp(session.elapsed)) }
         } else {
             Image(systemName: "waveform")
         }
@@ -86,6 +95,7 @@ struct MenuBarMenu: View {
             model.toggleRecording()
         }
         .disabled(model.isStarting)
+        Button(model.curtainDrawn ? "Open Curtain" : "Draw Curtain") { model.curtainDrawn.toggle() }
         Divider()
         Button("Open Minutes") { show() }
         SettingsLink { Text("Settings…") }

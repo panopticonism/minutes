@@ -12,30 +12,39 @@ struct RecordingView: View {
             header
             if !session.warnings.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(session.warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle.fill") }
+                    ForEach(session.warnings, id: \.self) {
+                        Label($0, systemImage: "exclamationmark.triangle.fill")
+                    }
                 }
-                .font(.callout)
-                .foregroundStyle(.orange)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 10)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Palette.vermilion)
+                .padding(.horizontal, 22)
+                .padding(.bottom, 12)
             }
-            Divider()
+            Rectangle().fill(Palette.rule).frame(height: 1)
             HSplitView {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Your notes").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    PaneTitle("Your notes")
                     TextEditor(text: $session.notes)
-                        .font(.body)
+                        .font(.system(size: 14))
+                        .lineSpacing(3)
+                        .foregroundStyle(Palette.ink)
                         .scrollContentBackground(.hidden)
                 }
-                .padding(12)
-                .frame(minWidth: 260, idealWidth: 360)
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .frame(minWidth: 240, idealWidth: 340)
+                .background(Palette.paperRaised)
 
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("Live transcript").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        .padding([.top, .horizontal], 12)
-                    TranscriptList(segments: session.segments, live: session.volatile)
+                    PaneTitle("Live transcript")
+                        .padding(.horizontal, 22)
+                        .padding(.top, 14)
+                    TranscriptList(segments: session.segments, live: session.volatile,
+                                   emptyMessage: "Start talking. Lines appear here a moment after they're spoken.")
                 }
-                .frame(minWidth: 320)
+                .frame(minWidth: 300)
+                .background(Palette.paper)
             }
         }
         .onAppear { title = session.meeting.title }
@@ -46,55 +55,69 @@ struct RecordingView: View {
         VStack(alignment: .leading, spacing: 10) {
             TextField("Title", text: $title)
                 .textFieldStyle(.plain)
-                .font(.title2.weight(.semibold))
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(Palette.ink)
                 .onSubmit { session.rename(title) }
-            HStack(spacing: 16) {
+            HStack(spacing: 14) {
                 switch session.phase {
                 case .preparing(let message):
                     ProgressView().controlSize(.small)
-                    Text(message).foregroundStyle(.secondary)
+                    Text(message)
                 case .recording:
-                    Label(TranscriptFormatter.timestamp(session.elapsed), systemImage: "record.circle.fill")
-                        .foregroundStyle(.red)
-                        .monospacedDigit()
-                        .symbolEffect(.pulse)
-                    LevelMeter(label: "Me", level: session.levels[.me] ?? 0, active: session.activeSources.contains(.me))
-                    LevelMeter(label: "Them", level: session.levels[.them] ?? 0, active: session.activeSources.contains(.them))
+                    RecordingStamp(elapsed: session.elapsed)
+                    LevelMeter(speaker: .me, level: session.levels[.me] ?? 0, active: session.activeSources.contains(.me))
+                    LevelMeter(speaker: .them, level: session.levels[.them] ?? 0, active: session.activeSources.contains(.them))
                 case .finishing:
                     ProgressView().controlSize(.small)
-                    Text("Finishing the transcript…").foregroundStyle(.secondary)
+                    Text("Finishing the transcript…")
                 case .done:
-                    Text("Saved").foregroundStyle(.secondary)
+                    Text("Saved")
                 }
-                Spacer()
-                Label("On this Mac only", systemImage: "lock.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Spacer(minLength: 12)
+                Label("Transcribed on this Mac", systemImage: "lock")
                     .help("Audio is transcribed on-device. Nothing is uploaded.")
             }
-            .font(.callout)
+            .font(.system(size: 12.5))
+            .foregroundStyle(Palette.inkSecondary)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 22)
+        .padding(.top, 18)
+        .padding(.bottom, 14)
     }
 }
 
+private struct PaneTitle: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Palette.inkSecondary)
+    }
+}
+
+/// Input level per source: a row of short bars in the speaker's colour, labelled the same way as the transcript.
 struct LevelMeter: View {
-    let label: String
+    let speaker: Speaker
     let level: Float
     let active: Bool
+    private let bars = 8
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(label).font(.caption).foregroundStyle(active ? .primary : .tertiary)
-            ZStack(alignment: .leading) {
-                Capsule().fill(.quaternary)
-                Capsule().fill(active ? Color.green : Color.gray)
-                    .frame(width: 70 * CGFloat(active ? level : 0))
-                    .animation(.linear(duration: 0.08), value: level)
+        HStack(spacing: 7) {
+            SpeakerLabel(speaker: speaker).opacity(active ? 1 : 0.45)
+            HStack(spacing: 2) {
+                ForEach(0..<bars, id: \.self) { i in
+                    let lit = active && Float(i) < level * Float(bars)
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(lit ? Palette.speaker(speaker) : Palette.rule)
+                        .frame(width: 4, height: 10)
+                }
             }
-            .frame(width: 70, height: 6)
+            .animation(.linear(duration: 0.08), value: level)
         }
-        .help(active ? "\(label): receiving audio" : "\(label): not recording")
+        .help(active ? "\(speaker.label): receiving audio" : "\(speaker.label): not recording")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(active ? "\(speaker.label) input active" : "\(speaker.label) not recording")
     }
 }

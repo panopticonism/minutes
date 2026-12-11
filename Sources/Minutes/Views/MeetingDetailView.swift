@@ -26,14 +26,19 @@ struct MeetingDetailView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            Divider()
+            Rectangle().fill(Palette.rule).frame(height: 1)
             switch tab {
             case .summary: SummaryTab(summary: summary)
             case .notes:
                 TextEditor(text: $notes)
-                    .font(.body)
+                    .font(.system(size: 14))
+                    .lineSpacing(3)
+                    .foregroundStyle(Palette.ink)
                     .scrollContentBackground(.hidden)
-                    .padding(12)
+                    .frame(maxWidth: 680, alignment: .leading)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .onChange(of: notes) { saveNotesSoon() }
             case .transcript: TranscriptList(segments: segments, live: [:])
             }
@@ -53,12 +58,18 @@ struct MeetingDetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             TextField("Title", text: $title)
                 .textFieldStyle(.plain)
-                .font(.title2.weight(.semibold))
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(Palette.ink)
                 .onSubmit(saveTitle)
-            HStack(spacing: 12) {
-                if let meeting { Text(TranscriptFormatter.dateLine(meeting)).foregroundStyle(.secondary) }
-                Text("\(TranscriptFormatter.wordCount(segments)) words").foregroundStyle(.secondary)
-                Spacer()
+            HStack(spacing: 10) {
+                if let meeting { Text(TranscriptFormatter.dateLine(meeting)).truncationMode(.middle) }
+                Text("·")
+                Text("\(TranscriptFormatter.wordCount(segments)) words").monospacedDigit()
+                if meeting?.hiddenFromClaude == true {
+                    Text("·")
+                    Label("Hidden from Claude", systemImage: "eye.slash").labelStyle(.titleAndIcon)
+                }
+                Spacer(minLength: 12)
                 Picker("", selection: $tab) {
                     ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
                 }
@@ -66,10 +77,13 @@ struct MeetingDetailView: View {
                 .labelsHidden()
                 .fixedSize()
             }
-            .font(.callout)
+            .font(.system(size: 12.5))
+            .foregroundStyle(Palette.inkSecondary)
+            .lineLimit(1)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 22)
+        .padding(.top, 18)
+        .padding(.bottom, 14)
     }
 
     @ToolbarContentBuilder
@@ -94,6 +108,8 @@ struct MeetingDetailView: View {
             } label: {
                 Label("More", systemImage: "ellipsis.circle")
             }
+            .help("More")
+            .accessibilityLabel("More")
         }
     }
 
@@ -170,45 +186,71 @@ struct SummaryTab: View {
         if let summary {
             ScrollView {
                 MarkdownView(markdown: summary)
-                    .frame(maxWidth: 720, alignment: .leading)
-                    .padding(20)
+                    .frame(maxWidth: 640, alignment: .leading)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 20)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         } else {
-            ContentUnavailableView {
-                Label("No summary yet", systemImage: "sparkles")
-            } description: {
-                Text("Summaries come from Claude. In Claude Desktop or Claude Code, with Minutes connected, ask:\n“Summarize my latest meeting and save it to Minutes.”")
+            VStack(alignment: .leading, spacing: 10) {
+                Text("No summary yet")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                Text("Summaries are written by Claude, from Claude Desktop or Claude Code with Minutes connected. Try asking:")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.inkSecondary)
+                Text("“Summarize my latest meeting and save it to Minutes.”")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Palette.ink)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Palette.paperRaised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
+            .frame(maxWidth: 440, alignment: .leading)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 }
 
-/// Live and finished transcripts: one paragraph per speaker turn.
+/// Live and finished transcripts: a gutter with time and speaker, then the words at reading measure.
 struct TranscriptList: View {
     let segments: [Segment]
     let live: [Speaker: String]
+    var emptyMessage = "Words appear here as they're recognized."
 
     var body: some View {
         let turns = TranscriptFormatter.turns(segments)
         let liveLines = Speaker.allCases.compactMap { s in live[s].flatMap { $0.isEmpty ? nil : (s, $0) } }
         if turns.isEmpty && liveLines.isEmpty {
-            ContentUnavailableView("No speech yet", systemImage: "text.bubble",
-                                   description: Text("Words appear here as they're recognized."))
+            VStack(alignment: .leading, spacing: 6) {
+                Text("No speech yet")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                Text(emptyMessage)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.inkSecondary)
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 16) {
                         ForEach(turns) { TurnView(speaker: $0.speaker, time: $0.start, text: $0.text, isLive: false) }
                         ForEach(liveLines, id: \.0) { TurnView(speaker: $0.0, time: nil, text: $0.1, isLive: true) }
                         Color.clear.frame(height: 1).id("end")
                     }
                     .textSelection(.enabled)
-                    .padding(20)
-                    .frame(maxWidth: 820, alignment: .leading)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 18)
+                    .frame(maxWidth: 760, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .onChange(of: segments.count) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+                .onChange(of: segments.count) { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) } }
                 .onChange(of: liveLines.map(\.1)) { proxy.scrollTo("end", anchor: .bottom) }
             }
         }
@@ -222,29 +264,35 @@ struct TurnView: View {
     let isLive: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(speaker.label).fontWeight(.semibold).foregroundStyle(speaker == .me ? Color.accentColor : Color.orange)
-                if let time { Text(TranscriptFormatter.timestamp(time)).monospacedDigit().foregroundStyle(.tertiary) }
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+            VStack(alignment: .trailing, spacing: 5) {
+                Text(time.map(TranscriptFormatter.timestamp) ?? "now")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(Palette.inkTertiary)
+                SpeakerLabel(speaker: speaker)
             }
-            .font(.caption)
+            .frame(width: 52, alignment: .trailing)
             Text(text)
-                .foregroundStyle(isLive ? .secondary : .primary)
-                .fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 14))
+                .lineSpacing(3)
+                .foregroundStyle(isLive ? Palette.inkTertiary : Palette.ink)
+                .frame(maxWidth: 620, alignment: .leading)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
-/// Small markdown renderer for summaries: headings, bullet and numbered lists, inline styling.
+/// Small markdown renderer for summaries: headings, bullet lists, inline styling.
 struct MarkdownView: View {
     let markdown: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(markdown.components(separatedBy: "\n").enumerated()), id: \.offset) { _, raw in
                 line(raw)
             }
         }
+        .foregroundStyle(Palette.ink)
         .textSelection(.enabled)
     }
 
@@ -254,17 +302,18 @@ struct MarkdownView: View {
         if trimmed.isEmpty {
             Spacer().frame(height: 4)
         } else if let h = heading(trimmed) {
-            inline(h.text).font(h.level == 1 ? .title2.bold() : h.level == 2 ? .title3.bold() : .headline)
-                .padding(.top, 6)
+            inline(h.text)
+                .font(.system(size: h.level == 1 ? 20 : h.level == 2 ? 16 : 14, weight: .semibold))
+                .padding(.top, h.level <= 2 ? 10 : 4)
         } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
             let indent = CGFloat(raw.prefix { $0 == " " }.count / 2) * 16
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("•")
-                inline(String(trimmed.dropFirst(2)))
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Circle().fill(Palette.accent).frame(width: 4, height: 4).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 4 }
+                inline(String(trimmed.dropFirst(2))).font(.system(size: 14))
             }
             .padding(.leading, indent)
         } else {
-            inline(trimmed)
+            inline(trimmed).font(.system(size: 14)).lineSpacing(3)
         }
     }
 

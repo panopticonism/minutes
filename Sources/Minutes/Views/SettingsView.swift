@@ -5,12 +5,28 @@ import SwiftUI
 struct SettingsView: View {
     var body: some View {
         TabView {
+            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
             RecordingSettings().tabItem { Label("Recording", systemImage: "waveform") }
             ClaudeSettings().tabItem { Label("Claude", systemImage: "sparkles") }
             PrivacySettings().tabItem { Label("Privacy", systemImage: "lock") }
         }
         .frame(width: 560)
         .scenePadding()
+    }
+}
+
+struct GeneralSettings: View {
+    @AppStorage(Prefs.appearance) private var appearance = AppearanceChoice.dark.rawValue
+
+    var body: some View {
+        Form {
+            Picker("Appearance", selection: $appearance) {
+                ForEach(AppearanceChoice.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            Text("Minutes is designed dark first. The sidebar stays cobalt in every appearance.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .formStyle(.grouped)
     }
 }
 

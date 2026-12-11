@@ -20,6 +20,8 @@ enum Prefs {
     static let localeID = "localeID"
     static let echoCancellation = "echoCancellation"
     static let keepAudio = "keepAudio"
+    /// "dark" (default), "light" or "system".
+    static let appearance = "appearance"
     /// The user asked for English meetings; use their regional English if the Mac is set to one.
     static var defaultLocale: Locale {
         let current = Locale.current

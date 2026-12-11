@@ -1,0 +1,51 @@
+# Design: Security tint
+
+Minutes is designed from the inside of a confidential envelope: the dense blue line patterns banks print so nobody can read through. Privacy is the product, so the look makes it visible. Native macOS controls everywhere; the world contributes palette, type, density and one signature move.
+
+Dark is the primary appearance (the default, per the owner's preference). Light and Match System are in Settings > General.
+
+## Palette (`Sources/Minutes/Design/Theme.swift`)
+
+| Role | Light | Dark | Use |
+|---|---|---|---|
+| Shell (`cobalt`) | #1E3A9E | #16224F | Sidebar ground, curtain |
+| Tint line | #2846AA | #1B295C | Wave pattern on the shell |
+| Workspace (`paper`) | #FFFFFF | #0D1226 | Detail and recording panes, toolbar |
+| Raised (`paperRaised`) | #F4F6FC | #141B36 | Notes pane while recording, quoted prompt |
+| Rule | #DCE2F2 | #252E52 | Dividers, unlit meter bars |
+| Ink / secondary / tertiary | #111A3D / #4C5884 / #7C86AB | #E8ECFA / #9AA6D0 / #6B77A3 | Text. Secondary is tinted from the blue, never grey |
+| Accent | #2443B3 | #4A66E8 | Buttons, segmented control, sidebar selection (also `AccentColor` in `Resources/Assets.xcassets`) |
+| Me | #2443B3 | #8EA6FF | Filled speaker label |
+| Them | #0B7461 | #5BD2B5 | Outlined speaker label (cheque green) |
+| Vermilion | #C9321A | #FF6A4D | Recording and destructive actions only |
+
+Increase Contrast swaps in stronger secondary and tertiary inks. The sidebar list is forced to dark rendering so its text and selection stay white on the shell in both appearances.
+
+## Type
+
+SF Pro throughout, sized explicitly: 24 semibold titles, 14 body with 3pt line spacing, 12.5 meta lines, 11 monospaced-digit times. Transcript and summary text holds a reading measure (about 620–680pt). No display face: this is an operate surface.
+
+## Signature: the Privacy Curtain
+
+⌥⌘P, the toolbar envelope, or the menu-bar menu. The tint covers the whole window (sidebar titles included) while recording continues. Content underneath is disabled and hidden from accessibility, and the menu-bar timer disappears. It moves in from the top (a fade under Reduce Motion).
+
+## Components
+
+- `TintPattern`: rows of 1pt sine waves, 7pt apart, alternate rows half a period out of phase.
+- `TintChip`: a small swatch of tint marking a meeting hidden from Claude.
+- `SpeakerLabel`: Me filled, Them outlined, so speaker is never colour alone.
+- `RecordingStamp`: vermilion outline, REC and elapsed time. Deliberately still (no pulse) so it doesn't draw eyes on a shared screen.
+- `LevelMeter`: eight bars in the speaker's colour beside its label.
+- Transcript turns: a right-aligned gutter (time over speaker label) and the words at reading measure.
+
+## Icon
+
+`scripts/make-icon.swift` draws it (the script is the source; no generated or stock imagery): the back of a sealed envelope, with a cobalt security-tint body, a white flap and a vermilion seal that doubles as the recording light. It writes `Resources/AppIcon.icns` and `Resources/AppIcon-1024.png`.
+
+## Known platform trap
+
+On macOS 27, `.fixedSize(horizontal: false, vertical: true)` on text in the detail column blanks the entire `NavigationSplitView` sidebar, including its search field. Don't use it in the detail pane; text wraps without it.
+
+## Not yet verified visually
+
+The live recording screen (notes plus live transcript, stamp, meters) was restyled but not captured, because capturing it means recording the room.

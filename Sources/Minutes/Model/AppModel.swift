@@ -10,6 +10,8 @@ final class AppModel {
     private(set) var recording: RecordingSession?
     private(set) var isStarting = false
     var errorMessage: String?
+    /// Privacy Curtain: covers meeting content (for screen sharing). Recording continues underneath.
+    var curtainDrawn = false
     /// Bumped when a meeting's files change underneath an open view (e.g. Claude saved a summary).
     private(set) var revision = 0
 
