@@ -4,4 +4,8 @@ build/
 *.xcodeproj
 .DS_Store
 
-.impeccable/review/
+
+# Design-skill and agent working files stay local
+.impeccable/
+.claude/
+.agents/
