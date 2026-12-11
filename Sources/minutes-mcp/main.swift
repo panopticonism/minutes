@@ -1,0 +1,31 @@
+import Foundation
+import MinutesCore
+
+// Minutes MCP server: newline-delimited JSON-RPC over stdin/stdout.
+// It reads the local meetings folder and nothing else. It opens no network connections.
+
+let args = CommandLine.arguments.dropFirst()
+if args.contains("--version") {
+    print("minutes-mcp \(MCPServer.version)")
+    exit(0)
+}
+if args.contains("--help") || args.contains("-h") {
+    print("""
+    minutes-mcp — lets Claude read your Minutes meetings over MCP (stdio).
+
+    Claude Code:     claude mcp add --scope user minutes -- "\(CommandLine.arguments[0])"
+    Claude Desktop:  Minutes → Settings → Claude → Add to Claude Desktop
+
+    Data folder: \(MeetingStore.defaultRoot.path)  (override with MINUTES_DATA_DIR)
+    """)
+    exit(0)
+}
+
+let server = MCPServer(store: MeetingStore())
+let out = FileHandle.standardOutput
+while let line = readLine(strippingNewline: true) {
+    if line.allSatisfy(\.isWhitespace) { continue }
+    if let reply = server.handle(line: line) {
+        out.write(Data((reply + "\n").utf8))
+    }
+}
