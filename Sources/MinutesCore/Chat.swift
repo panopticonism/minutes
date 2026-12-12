@@ -25,16 +25,34 @@ public struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// What a chat is about, when it was started from a meeting or a folder.
+public struct ChatContext: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable { case meeting, folder }
+    public var kind: Kind
+    /// Meeting id, or folder name (the tools address folders by name).
+    public var ref: String
+    /// What the user sees: the meeting's title and date, or the folder's name.
+    public var label: String
+
+    public init(kind: Kind, ref: String, label: String) {
+        self.kind = kind
+        self.ref = ref
+        self.label = label
+    }
+}
+
 public struct Chat: Codable, Identifiable, Equatable, Sendable {
     public var id: String
     public var title: String
+    public var context: ChatContext?
     public var createdAt: Date
     public var updatedAt: Date
     public var messages: [ChatMessage]
 
-    public init(title: String = "New Chat", createdAt: Date = Date()) {
+    public init(title: String = "New Chat", context: ChatContext? = nil, createdAt: Date = Date()) {
         self.id = UUID().uuidString.lowercased()
         self.title = title
+        self.context = context
         self.createdAt = createdAt
         self.updatedAt = createdAt
         self.messages = []
@@ -107,7 +125,20 @@ public enum ChatPrompt {
 
     /// One self-contained prompt: earlier turns (text only) and the new question. Every engine runs
     /// statelessly, so nothing about the chat is kept by the agent's own session history.
-    public static func prompt(history: [ChatMessage], question: String, maxHistoryCharacters: Int = 24_000) -> String {
+    public static func prompt(history: [ChatMessage], question: String, context: ChatContext? = nil,
+                              maxHistoryCharacters: Int = 24_000) -> String {
+        let body = conversation(history: history, question: question, maxHistoryCharacters: maxHistoryCharacters)
+        switch context?.kind {
+        case .meeting?:
+            return "This chat is about one meeting: “\(context!.label)” (id \(context!.ref)). Read it with get_meeting before answering, and answer about that meeting unless the user asks otherwise.\n\n" + body
+        case .folder?:
+            return "This chat is about the folder “\(context!.ref)”. Use read_folder or search_meetings with that folder, and answer about its meetings unless the user asks otherwise.\n\n" + body
+        case nil:
+            return body
+        }
+    }
+
+    private static func conversation(history: [ChatMessage], question: String, maxHistoryCharacters: Int) -> String {
         var turns: [String] = []
         var used = 0
         for m in history.reversed() where m.error == nil && !m.text.isEmpty {

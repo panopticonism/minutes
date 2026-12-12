@@ -44,7 +44,10 @@ Three columns, like Notes and Voice Memos: folders on the tinted shell (All Meet
 - `SpeakerLabel`: Me filled, Them outlined, so speaker is never colour alone.
 - `RecordingStamp`: vermilion outline, REC and elapsed time. Deliberately still (no pulse) so it doesn't draw eyes on a shared screen.
 - `LevelMeter`: eight bars in the speaker's colour beside its label.
-- Transcript turns: a right-aligned gutter (time over speaker label) and the words at reading measure.
+- Transcript turns: speaker label and time on one line, the words below at reading measure, all on the same left edge as the meeting title. With audio the time is an accent "▶ 01:23" that plays from there.
+- Meeting header buttons (`HeaderButtonStyle`): outlined on the raised ground so they hold up in Dark; Ask is the one labelled, accent button; Hide from AI fills with a light accent wash when on; More (⋯) holds Move to Folder, Show in Finder and, under a divider, Move to Trash…, which always confirms.
+- Ask's context chip: "About <meeting or folder>" above the question box when a chat was started from a meeting or folder; removable until the first question.
+- Ask's send button sits inside the question box: a round button, faint when the box is empty, an accent arrow once there's a question, and a stop square (ink on paper) while an answer is being written.
 
 ## Icon
 

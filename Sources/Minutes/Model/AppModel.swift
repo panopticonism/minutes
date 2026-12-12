@@ -66,11 +66,16 @@ final class AppModel {
 
     func meeting(id: String) -> Meeting? { meetings.first { $0.id == id } }
 
-    /// Shows Ask with a fresh chat and the question started, e.g. "In my folder “Sales calls”, ".
-    func ask(about scope: String?) {
+    /// Shows Ask with a fresh chat about this meeting or folder (or about everything, with nil).
+    func ask(about context: ChatContext?) {
         guard claudeAccess else { return }
-        chat.newChat(draft: scope ?? "")
+        chat.newChat(context: context)
         showingAsk = true
+    }
+
+    func askContext(for m: Meeting) -> ChatContext {
+        ChatContext(kind: .meeting, ref: m.id,
+                    label: "\(m.title) · \(m.startedAt.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))")
     }
 
     // MARK: Folders

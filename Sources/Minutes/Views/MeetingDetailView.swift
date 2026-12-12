@@ -32,8 +32,11 @@ struct MeetingDetailView: View {
             case .summary:
                 SummaryTab(summary: summary, hidden: meeting.map { model.isHiddenFromClaude($0) } ?? false,
                            aiOff: !model.claudeAccess) {
-                    model.ask(about: "Summarize my meeting “\(title)” (id \(meetingID)): decisions, action items with owners, and open questions. Save the summary to Minutes.")
-                    model.chat.send()
+                    if let m = meeting {
+                        model.ask(about: model.askContext(for: m))
+                        model.chat.draft = "Summarize this meeting: decisions, action items with owners, and open questions. Save the summary to Minutes."
+                        model.chat.send()
+                    }
                 }
             case .notes:
                 NotesEditor(text: $notes)
@@ -52,7 +55,7 @@ struct MeetingDetailView: View {
         .confirmationDialog("Move “\(title)” to the Trash?", isPresented: $confirmTrash) {
             Button("Move to Trash", role: .destructive) { model.trash(meetingID) }
         } message: {
-            Text("The transcript, notes and summary go to the Trash. You can put them back from there.")
+            Text("Its transcript, notes, summary and audio go to the Trash. You can put them back from there.")
         }
     }
 
@@ -109,46 +112,53 @@ struct MeetingDetailView: View {
     private var headerActions: some View {
         let hiddenFolder = meeting.flatMap { model.folder(of: $0) }.flatMap { $0.hiddenFromClaude ? $0 : nil }
         let hidden = (meeting?.hiddenFromClaude ?? false) || hiddenFolder != nil
-        return HStack(spacing: 12) {
-            Toggle(isOn: Binding(get: { hidden }, set: setHidden)) {
-                Label("Hide from AI", systemImage: hidden ? "eye.slash.fill" : "eye")
+        return HStack(spacing: 6) {
+            if model.claudeAccess {
+                Button {
+                    if let m = meeting { model.ask(about: model.askContext(for: m)) }
+                } label: {
+                    Label("Ask", systemImage: "bubble.left.and.text.bubble.right")
+                        .labelStyle(.titleAndIcon)
+                }
+                .buttonStyle(HeaderButtonStyle(prominent: true))
+                .disabled(hidden)
+                .help(hidden ? "Hidden from AI, so there's nothing to ask about" : "Ask an AI about this meeting")
             }
-            .toggleStyle(.button)
+            Button {
+                setHidden(!hidden)
+            } label: {
+                Image(systemName: hidden ? "eye.slash.fill" : "eye")
+            }
+            .buttonStyle(HeaderButtonStyle(active: hidden))
             .disabled(hiddenFolder != nil)
+            .accessibilityLabel(hidden ? "Hidden from AI" : "Hide from AI")
             .help(hiddenFolder.map { "Hidden from AI because the folder “\($0.name)” is hidden" }
-                  ?? (hidden ? "Hidden from AI: no assistant can list, search or read this meeting"
+                  ?? (hidden ? "Hidden from AI. Click to let AI read it again."
                              : "AI can read this meeting when you ask. Click to hide it from every AI."))
             Button {
                 copyAll()
             } label: {
-                Label("Copy as Markdown", systemImage: "doc.on.doc")
+                Image(systemName: "doc.on.doc")
             }
+            .buttonStyle(HeaderButtonStyle())
+            .accessibilityLabel("Copy as Markdown")
             .help("Copy the meeting as Markdown")
             Menu {
-                if model.claudeAccess {
-                    Button("Ask About This Meeting…") {
-                        let when = meeting.map { $0.startedAt.formatted(date: .abbreviated, time: .shortened) } ?? ""
-                        model.ask(about: "In my meeting “\(title)” (\(when)), ")
-                    }
-                    .disabled(hidden)
-                    Divider()
-                }
+                Menu("Move to Folder") { FolderMenuItems(meetingIDs: [meetingID]) }
                 Button("Show in Finder") { model.revealInFinder(meetingID) }
                 Divider()
                 Button("Move to Trash…", role: .destructive) { confirmTrash = true }
+                    .disabled(model.recording?.meeting.id == meetingID)
             } label: {
-                Label("More", systemImage: "ellipsis.circle")
+                Image(systemName: "ellipsis")
             }
+            .menuStyle(.button)
+            .buttonStyle(HeaderButtonStyle())
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("More")
             .accessibilityLabel("More")
+            .help("More")
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .imageScale(.large)
-        .font(.system(size: 14))
-        .foregroundStyle(Palette.inkSecondary)
     }
 
     // MARK: Data
@@ -286,7 +296,7 @@ struct TranscriptList: View {
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
+                    LazyVStack(alignment: .leading, spacing: 18) {
                         ForEach(turns) { TurnView(speaker: $0.speaker, time: $0.start, text: $0.text, isLive: false, onSeek: onSeek) }
                         ForEach(liveLines, id: \.0) { TurnView(speaker: $0.0, time: nil, text: $0.1, isLive: true) }
                         Color.clear.frame(height: 1).id("end")
@@ -304,6 +314,8 @@ struct TranscriptList: View {
     }
 }
 
+/// One speaker turn: speaker and time on a line of their own, the words below, everything on one left edge
+/// with the meeting title. Clicking the time plays from there when the meeting has audio.
 struct TurnView: View {
     let speaker: Speaker
     let time: TimeInterval?
@@ -312,31 +324,41 @@ struct TurnView: View {
     var onSeek: ((TimeInterval) -> Void)?
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-            VStack(alignment: .trailing, spacing: 5) {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                SpeakerLabel(speaker: speaker)
                 if let time, let onSeek {
                     Button { onSeek(time) } label: {
-                        Text(TranscriptFormatter.timestamp(time))
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(Palette.accent)
+                        Label(TranscriptFormatter.timestamp(time), systemImage: "play.fill")
+                            .labelStyle(TimeLabelStyle())
                     }
                     .buttonStyle(.plain)
-                    .help("Play from here")
+                    .foregroundStyle(Palette.accent)
+                    .help("Play from \(TranscriptFormatter.timestamp(time))")
                 } else {
                     Text(time.map(TranscriptFormatter.timestamp) ?? "now")
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(Palette.inkTertiary)
                 }
-                SpeakerLabel(speaker: speaker)
             }
-            .frame(width: 52, alignment: .trailing)
             Text(text)
                 .font(.system(size: 14))
                 .lineSpacing(3)
                 .foregroundStyle(isLive ? Palette.inkTertiary : Palette.ink)
-                .frame(maxWidth: 620, alignment: .leading)
+                .frame(maxWidth: 680, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// "▶ 01:23" in small monospaced digits, the play glyph only as a hint.
+private struct TimeLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 3) {
+            configuration.icon.font(.system(size: 7))
+            configuration.title.font(.system(size: 11).monospacedDigit())
+        }
     }
 }
 
@@ -385,5 +407,31 @@ struct MarkdownView: View {
         let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         if let a = try? AttributedString(markdown: s, options: opts) { return Text(a) }
         return Text(s)
+    }
+}
+
+/// The meeting header's buttons: outlined so they hold up on the dark workspace, with a clear pressed
+/// and "on" state. `prominent` is the Ask button; `active` marks a switch that's on (hidden from AI).
+struct HeaderButtonStyle: ButtonStyle {
+    var prominent = false
+    var active = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: prominent ? .medium : .regular))
+            .foregroundStyle(prominent || active ? Palette.accent : Palette.ink)
+            .padding(.horizontal, prominent ? 10 : 7)
+            .frame(minWidth: 30, minHeight: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(configuration.isPressed ? Palette.rule : (active ? Palette.accent.opacity(0.14) : Palette.paperRaised))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(prominent || active ? Palette.accent.opacity(0.55) : Palette.rule)
+            )
+            .opacity(isEnabled ? 1 : 0.45)
+            .contentShape(Rectangle())
     }
 }

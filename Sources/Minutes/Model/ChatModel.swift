@@ -26,15 +26,22 @@ final class ChatModel {
     var current: Chat? { chats.first { $0.id == selection } }
     var isRunning: Bool { runningChatID != nil }
 
-    func newChat(draft text: String = "") {
-        if let c = current, c.messages.isEmpty {
-            draft = text // reuse the empty chat that's already open
+    /// Opens a fresh chat, about a meeting or folder if given. An empty chat that's already open is reused.
+    func newChat(context: ChatContext? = nil) {
+        draft = ""
+        if let c = current, c.messages.isEmpty, let i = chats.firstIndex(where: { $0.id == c.id }) {
+            chats[i].context = context
             return
         }
-        let chat = Chat()
+        let chat = Chat(context: context)
         chats.insert(chat, at: 0)
         selection = chat.id
-        draft = text
+    }
+
+    /// Drops a chat's meeting or folder before its first question, making it a general chat.
+    func clearContext() {
+        guard let c = current, c.messages.isEmpty, let i = chats.firstIndex(where: { $0.id == c.id }) else { return }
+        chats[i].context = nil
     }
 
     func delete(_ id: String) {
@@ -78,7 +85,7 @@ final class ChatModel {
 
         let chatID = chat.id
         runningChatID = chatID
-        let prompt = ChatPrompt.prompt(history: history, question: question)
+        let prompt = ChatPrompt.prompt(history: history, question: question, context: chat.context)
         task = Task { [weak self] in
             var live = answer
             do {

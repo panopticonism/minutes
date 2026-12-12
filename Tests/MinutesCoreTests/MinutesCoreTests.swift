@@ -328,6 +328,20 @@ private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any]) ->
         #expect(!trimmed.contains("question 0 "))
     }
 
+    @Test func scopedChatsTellTheAgentWhatTheyAreAbout() throws {
+        let meeting = ChatContext(kind: .meeting, ref: "2026-12-11-100000", label: "Launch sync · 11 Dec")
+        let p = ChatPrompt.prompt(history: [], question: "What was decided?", context: meeting)
+        #expect(p.contains("id 2026-12-11-100000"))
+        #expect(p.hasSuffix("What was decided?"))
+        let folder = ChatPrompt.prompt(history: [], question: "Themes?", context: ChatContext(kind: .folder, ref: "Sales", label: "Sales"))
+        #expect(folder.contains("folder “Sales”"))
+        // The context is saved with the chat.
+        let store = try tempStore()
+        let chats = ChatStore(root: store.root)
+        try chats.save(Chat(context: meeting))
+        #expect(chats.chats().first?.context == meeting)
+    }
+
     @Test func stepsDescribeToolsFromAnyAgent() {
         #expect(ChatPrompt.describe(tool: "mcp__minutes__read_folder", arguments: ["folder": "Sales"]) == "Read folder “Sales”")
         #expect(ChatPrompt.describe(tool: "minutes.search_meetings", arguments: ["query": "launch", "folder": "Team"]) == "Searched for “launch” in “Team”")
