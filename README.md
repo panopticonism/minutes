@@ -15,14 +15,33 @@ A private meeting recorder for macOS, in the spirit of Granola and MacWhisper. I
 
 ## Requirements
 
-macOS 26 or later, on Apple silicon. Xcode or the Swift 6 toolchain to build.
+macOS 26 or later, on Apple silicon.
 
-## Build
+## Install
+
+1. Download `Minutes.zip` from the latest release on this repository's **Releases** page.
+2. Unzip it and drag **Minutes.app** into Applications.
+3. Open it. Minutes isn't signed with an Apple developer account, so the first time macOS refuses: open **System Settings → Privacy & Security** and click **Open Anyway**.
+4. Allow the microphone and **System Audio Recording Only** when Minutes asks.
+
+To connect an AI app (Claude Desktop, Claude Code, Codex and others), copy its setup line from **Settings → AI**. To have Minutes start with your Mac, in the menu bar only, turn on **Settings → General → Open Minutes at login**.
+
+## Build from source
+
+Needs Xcode 26 or later (Swift 6.2).
+
+```bash
+git clone git@github.com:panopticonism/minutes.git
+cd minutes
+./scripts/build-app.sh --install  # builds build/Minutes.app and copies it to ~/Applications
+```
+
+Other commands:
 
 ```bash
 ./scripts/build-app.sh            # → build/Minutes.app
-./scripts/build-app.sh --install  # also copies to ~/Applications
 swift test                        # storage, MCP and chat tests
+./scripts/release.sh 0.1.0        # builds the tag v0.1.0 from GitHub and publishes it as a release
 ```
 
 The first build fetches the speaker models (about 21 MB, pinned to one revision and checked against published SHA-256s) into `Models/`, which isn't committed; `build-app.sh` bundles them into the app. The build also downloads the [FluidAudio](https://github.com/FluidInference/FluidAudio) source package; Minutes uses only its diarization part.
