@@ -8,8 +8,6 @@
 	<string>Minutes</string>
 	<key>CFBundleExecutable</key>
 	<string>Minutes</string>
-	<key>NSAccentColorName</key>
-	<string>AccentColor</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
@@ -21,19 +19,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
-	<key>CFBundleVersion</key>
-	<string>1</string>
-	<key>LSApplicationCategoryType</key>
-	<string>public.app-category.productivity</string>
-	<key>LSMinimumSystemVersion</key>
-	<string>26.0</string>
-	<key>NSHighResolutionCapable</key>
-	<true/>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Minutes records your voice in meetings and transcribes it on this Mac. Nothing is uploaded.</string>
-	<key>NSAudioCaptureUsageDescription</key>
-	<string>Minutes records what the other people in a call say (your Mac's audio) and transcribes it on this Mac. Nothing is uploaded.</string>
+	<string>0.2.0</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -45,8 +31,22 @@
 			</array>
 		</dict>
 	</array>
+	<key>CFBundleVersion</key>
+	<string>2</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
+	<key>NSAccentColorName</key>
+	<string>AccentColor</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Minutes records what the other people in a call say (your Mac's audio) and transcribes it on this Mac. Nothing is uploaded.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Minutes names a recording after the calendar meeting it's part of and notes who was invited. It reads your calendars on this Mac and never changes them.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Minutes records your voice in meetings and transcribes it on this Mac. Nothing is uploaded.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Minutes transcribes meetings with the on-device speech model.</string>
 </dict>
