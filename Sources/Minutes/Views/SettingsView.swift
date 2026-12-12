@@ -25,6 +25,7 @@ struct GeneralSettings: View {
             }
             Text("Minutes is designed dark first. The sidebar stays cobalt in every appearance.")
                 .font(.caption).foregroundStyle(.secondary)
+            GlobalKeysSettings()
             Section {
                 Toggle("Open Minutes at login", isOn: Binding(
                     get: { loginItem },
@@ -423,5 +424,32 @@ private struct KnownVoicesSettings: View {
         }
         .onAppear { prints = model.store.voiceprints() }
         .onChange(of: model.voiceprintsRevision) { prints = model.store.voiceprints() }
+    }
+}
+
+/// The keys that work from any app.
+private struct GlobalKeysSettings: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage(GlobalKeys.enabledKey) private var enabled = true
+    @State private var taken: [String] = []
+
+    var body: some View {
+        Section("Keys that work in any app") {
+            Toggle("Use these keys", isOn: $enabled)
+                .onChange(of: enabled) {
+                    GlobalKeys.update(model: model)
+                    taken = GlobalKeys.taken
+                }
+            ForEach(GlobalKeys.keys, id: \.id) { key in
+                LabeledContent(key.title) {
+                    Text(key.label).monospaced().foregroundStyle(enabled ? .primary : .secondary)
+                }
+            }
+            Text(taken.isEmpty
+                 ? "Start, pause and stop from Zoom, Meet or any other app, without switching to Minutes. Minutes only ever sees these key presses."
+                 : "Another app already uses \(ListFormatter.localizedString(byJoining: taken)), so Minutes can't. Quit that app or change its key, then switch this off and on.")
+                .font(.caption).foregroundStyle(taken.isEmpty ? .secondary : Color.red)
+        }
+        .onAppear { taken = GlobalKeys.taken }
     }
 }

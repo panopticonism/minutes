@@ -67,6 +67,7 @@ final class AppModel {
         calls.onStart = { [weak self] call in self?.callStarted(call) }
         calls.onEnd = { [weak self] call in self?.callEnded(call) }
         calls.start()
+        GlobalKeys.update(model: self)
 
         refreshUpcoming()
         upcomingTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in

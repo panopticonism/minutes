@@ -172,9 +172,11 @@ struct MenuBarMenu: View {
             if !model.isRecording { show() }
             model.toggleRecording()
         }
+        .keyboardShortcut("r", modifiers: GlobalKeys.isEnabled ? [.control, .option] : [.command, .shift])
         .disabled(model.isStarting)
         if let session = model.recording, session.phase == .recording {
             Button(session.isPaused ? "Resume Recording" : "Pause Recording") { Task { await session.togglePause() } }
+                .keyboardShortcut("p", modifiers: GlobalKeys.isEnabled ? [.control, .option] : [.command, .shift])
         }
         Button(model.curtainDrawn ? "Open Curtain" : "Draw Curtain") { model.curtainDrawn.toggle() }
         Divider()
