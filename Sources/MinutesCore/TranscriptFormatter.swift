@@ -58,7 +58,7 @@ public enum TranscriptFormatter {
 
     public enum Section: String, CaseIterable, Sendable { case summary, notes, transcript }
 
-    /// The whole meeting as markdown, for Claude or for copying.
+    /// The whole meeting as markdown, for the AI or for copying.
     public static func markdown(meeting: Meeting, segments: [Segment], notes: String, summary: String?,
                                 sections: Set<Section> = Set(Section.allCases), folder: String? = nil,
                                 headingLevel: Int = 1) -> String {

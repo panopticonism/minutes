@@ -11,10 +11,13 @@ if args.contains("--version") {
 }
 if args.contains("--help") || args.contains("-h") {
     print("""
-    minutes-mcp — lets Claude read your Minutes meetings over MCP (stdio).
+    minutes-mcp — lets an AI assistant read your Minutes meetings over MCP (stdio).
+    Works with any MCP client: Claude, Codex, Gemini CLI, opencode, Cursor, LM Studio…
 
     Claude Code:     claude mcp add --scope user minutes -- "\(CommandLine.arguments[0])"
-    Claude Desktop:  Minutes → Settings → Claude → Add to Claude Desktop
+    Codex:           codex mcp add minutes -- "\(CommandLine.arguments[0])"
+    opencode:        opencode mcp add minutes --global -- "\(CommandLine.arguments[0])"
+    Others:          Minutes → Settings → AI → Connect other apps
 
     Data folder: \(MeetingStore.defaultRoot.path)  (override with MINUTES_DATA_DIR)
     """)

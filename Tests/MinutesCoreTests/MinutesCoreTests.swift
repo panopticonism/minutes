@@ -277,3 +277,76 @@ private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any]) ->
         #expect(names.allSatisfy { !$0.contains("move") && !$0.contains("delete") && !$0.contains("create") })
     }
 }
+
+@Suite struct ChatTests {
+    @Test func chatsRoundTripOwnerOnly() throws {
+        let store = try tempStore()
+        let chats = ChatStore(root: store.root)
+        var c = Chat()
+        c.title = Chat.title(from: "What did we decide about the launch?\nAnd who owns it?")
+        c.messages = [ChatMessage(role: .user, text: "What did we decide?"),
+                      ChatMessage(role: .assistant, text: "March.", steps: ["Read the latest meeting"], engine: "Claude Code")]
+        try chats.save(c)
+        let loaded = chats.chats()
+        #expect(loaded.count == 1)
+        #expect(loaded[0].title == "What did we decide about the launch?")
+        #expect(loaded[0].messages.map(\.text) == ["What did we decide?", "March."])
+        #expect(loaded[0].messages[1].steps == ["Read the latest meeting"])
+        let attrs = try FileManager.default.attributesOfItem(atPath: chats.dir.appendingPathComponent("\(c.id).json").path)
+        #expect((attrs[.posixPermissions] as? Int) == 0o600)
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: chats.dir.path)
+        #expect((dirAttrs[.posixPermissions] as? Int) == 0o700)
+        try chats.delete(id: c.id)
+        #expect(chats.chats().isEmpty)
+        try chats.delete(id: "../../etc") // ignored, never escapes the folder
+    }
+
+    @Test func longTitlesAreShortened() {
+        let t = Chat.title(from: String(repeating: "word ", count: 30))
+        #expect(t.count <= 60)
+        #expect(t.hasSuffix("…"))
+        #expect(Chat.title(from: "   ") == "New Chat")
+    }
+
+    @Test func promptCarriesEarlierTurnsButNotErrors() {
+        var failed = ChatMessage(role: .assistant, text: "")
+        failed.error = "Couldn't reach the server"
+        let history = [ChatMessage(role: .user, text: "Who owns the launch?"),
+                       ChatMessage(role: .assistant, text: "Sam does."),
+                       ChatMessage(role: .user, text: "And the budget?"),
+                       failed]
+        let p = ChatPrompt.prompt(history: history, question: "When is it due?")
+        #expect(p.contains("User: Who owns the launch?"))
+        #expect(p.contains("Assistant: Sam does."))
+        #expect(!p.contains("Couldn't reach"))
+        #expect(p.hasSuffix("When is it due?"))
+        #expect(ChatPrompt.prompt(history: [], question: "Hi") == "Hi")
+        // Old turns drop off first when the history is too long.
+        let long = (0..<50).map { ChatMessage(role: .user, text: "question \($0) " + String(repeating: "x", count: 1000)) }
+        let trimmed = ChatPrompt.prompt(history: long, question: "Now?", maxHistoryCharacters: 5000)
+        #expect(trimmed.contains("question 49"))
+        #expect(!trimmed.contains("question 0 "))
+    }
+
+    @Test func stepsDescribeToolsFromAnyAgent() {
+        #expect(ChatPrompt.describe(tool: "mcp__minutes__read_folder", arguments: ["folder": "Sales"]) == "Read folder “Sales”")
+        #expect(ChatPrompt.describe(tool: "minutes.search_meetings", arguments: ["query": "launch", "folder": "Team"]) == "Searched for “launch” in “Team”")
+        #expect(ChatPrompt.describe(tool: "get_meeting", arguments: ["id": "latest"]) == "Read the latest meeting")
+    }
+
+    @Test func inProcessToolsKeepTheSameRules() throws {
+        let store = try tempStore()
+        _ = try sample(store, title: "Launch sync")
+        _ = try sample(store, title: "Secret 1:1", hidden: true)
+        let server = MCPServer(store: store)
+        let listed = server.callTool("list_meetings", arguments: [:])
+        #expect(!listed.isError)
+        #expect(listed.text.contains("Launch sync"))
+        #expect(!listed.text.contains("Secret"))
+        #expect(server.callTool("delete_meeting", arguments: [:]).isError)
+        try store.saveSettings(SharedSettings(claudeAccess: false))
+        let off = server.callTool("list_meetings", arguments: [:])
+        #expect(off.isError)
+        #expect(off.text.contains("AI access is turned off"))
+    }
+}

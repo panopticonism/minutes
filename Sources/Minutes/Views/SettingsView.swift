@@ -7,7 +7,7 @@ struct SettingsView: View {
         TabView {
             GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
             RecordingSettings().tabItem { Label("Recording", systemImage: "waveform") }
-            ClaudeSettings().tabItem { Label("Claude", systemImage: "sparkles") }
+            AISettings().tabItem { Label("AI", systemImage: "bubble.left.and.text.bubble.right") }
             PrivacySettings().tabItem { Label("Privacy", systemImage: "lock") }
         }
         .frame(width: 560)
@@ -33,7 +33,7 @@ struct GeneralSettings: View {
 struct RecordingSettings: View {
     @AppStorage(Prefs.localeID) private var localeID = ""
     @AppStorage(Prefs.echoCancellation) private var echoCancellation = false
-    @AppStorage(Prefs.keepAudio) private var keepAudio = false
+    @AppStorage(Prefs.keepAudio) private var keepAudio = true
     @State private var locales: [Locale] = []
 
     var body: some View {
@@ -46,7 +46,7 @@ struct RecordingSettings: View {
             Text("Minutes already drops lines the mic picked up from your speakers. This also asks macOS to filter them out of the audio, but on some setups it stops the microphone working. Not needed with headphones.")
                 .font(.caption).foregroundStyle(.secondary)
             Toggle("Keep audio recordings", isOn: $keepAudio)
-            Text("Off: audio is only used for live transcription and never written to disk. On: saved as me.m4a and them.m4a in the meeting's folder.")
+            Text("On (default): saved as me.m4a and them.m4a in the meeting's folder, owner-only, and playable from the meeting. Off: audio is only used for live transcription and never written to disk.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
@@ -61,50 +61,164 @@ struct RecordingSettings: View {
     }
 }
 
-struct ClaudeSettings: View {
+struct AISettings: View {
     @Environment(AppModel.self) private var model
-    @State private var status: String?
 
     var body: some View {
         @Bindable var model = model
         Form {
             Section {
-                Toggle("Allow Claude to read meetings", isOn: $model.claudeAccess)
+                Toggle("Allow AI to read meetings", isOn: $model.claudeAccess)
                 Text(model.claudeAccess
-                     ? "Claude can list, search and read meetings that aren't hidden, and save a summary or title when you ask. It can't change transcripts or notes, or delete anything."
-                     : "Claude can't see any meetings. Every request from Claude is refused.")
+                     ? "Ask and any app you connect can list, search and read meetings you haven't hidden, and save a summary or title when you ask. They can't change transcripts or notes, move anything, or delete anything."
+                     : "No AI can see any meetings: Ask and every connected app are refused.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            EngineSettings()
+            ConnectSettings()
+        }
+        .formStyle(.grouped)
+    }
+}
 
-            Section("Connect Claude Desktop") {
+/// Which AI answers under Ask, and its options.
+private struct EngineSettings: View {
+    @AppStorage(ChatPrefs.engine) private var engine = EngineKind.claudeCode.rawValue
+    @AppStorage(ChatPrefs.claudeModel) private var claudeModel = ""
+    @AppStorage(ChatPrefs.opencodeModel) private var opencodeModel = ""
+    @AppStorage(ChatPrefs.localURL) private var localURL = ChatPrefs.defaultLocalURL
+    @AppStorage(ChatPrefs.localModel) private var localModel = ""
+    @AppStorage(ChatPrefs.customCommand) private var customCommand = ""
+    @State private var localModels: [String] = []
+    @State private var localStatus: String?
+
+    private var kind: EngineKind { EngineKind(rawValue: engine) ?? .claudeCode }
+
+    var body: some View {
+        Section {
+            Picker("Engine", selection: $engine) {
+                ForEach(EngineKind.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            switch kind {
+            case .claudeCode:
+                installed("claude", name: "Claude Code")
+                TextField("Model", text: $claudeModel, prompt: Text("Default (e.g. sonnet, opus)"))
+                note("Runs Claude Code in the background with your Claude login, given only the Minutes tools: no shell, files or web. Chats aren't saved in Claude Code's history.")
+            case .opencode:
+                installed("opencode", name: "opencode")
+                TextField("Model", text: $opencodeModel, prompt: Text("Default (provider/model, e.g. ollama/llama3.1)"))
+                note("Runs opencode with only the Minutes tools; shell, edits and web are denied. Point it at an Ollama model to keep everything on this Mac.")
+            case .localServer:
+                TextField("Server", text: $localURL, prompt: Text(ChatPrefs.defaultLocalURL))
                 HStack {
+                    Picker("Model", selection: $localModel) {
+                        if localModel.isEmpty { Text("Choose…").tag("") }
+                        ForEach(Array(Set(localModels + (localModel.isEmpty ? [] : [localModel]))).sorted(), id: \.self) { Text($0).tag($0) }
+                    }
+                    Button("Refresh") { Task { await refreshModels() } }
+                }
+                if let localStatus { note(localStatus) }
+                note("An OpenAI-compatible server on this Mac: Ollama (localhost:11434/v1) or LM Studio (localhost:1234/v1). Minutes refuses any address that isn't this Mac. Pick a model that supports tool calling.")
+            case .custom:
+                TextField("Command", text: $customCommand, prompt: Text("codex exec --skip-git-repo-check {prompt}"))
+                    .font(.system(.body, design: .monospaced))
+                note("Any agent that answers on the command line. {prompt} is replaced by the question; without it the question is sent on stdin. Connect Minutes to that agent below so it can read your meetings. Examples: codex exec --skip-git-repo-check {prompt} · gemini -p {prompt}")
+            }
+        } header: {
+            Text("Ask")
+        } footer: {
+            Label(kind.destination, systemImage: kind.symbol).font(.caption).foregroundStyle(.secondary)
+        }
+        .task(id: kind) { if kind == .localServer { await refreshModels() } }
+    }
+
+    private func installed(_ cmd: String, name: String) -> some View {
+        let path = CLILocator.find(cmd)?.path
+        return LabeledContent("Status") {
+            Text(path.map { "Found at \($0)" } ?? "\(name) isn't installed")
+                .foregroundStyle(path == nil ? Palette.vermilion : .secondary)
+                .lineLimit(1).truncationMode(.middle)
+        }
+    }
+
+    private func note(_ s: String) -> some View {
+        Text(s).font(.caption).foregroundStyle(.secondary)
+    }
+
+    private func refreshModels() async {
+        do {
+            localModels = try await LocalServerEngine.models(baseURL: localURL)
+            localStatus = localModels.isEmpty ? "The server is running but has no models." : nil
+            if localModel.isEmpty, let first = localModels.first { localModel = first }
+        } catch let e as ChatEngineError {
+            localStatus = e.message
+        } catch {
+            localStatus = "No model server answered at \(localURL)."
+        }
+    }
+}
+
+/// Copyable setup for other MCP apps. Minutes is a plain stdio MCP server, so any client works.
+private struct ConnectSettings: View {
+    @Environment(AppModel.self) private var model
+    @State private var client = Client.claudeDesktop
+    @State private var status: String?
+
+    enum Client: String, CaseIterable, Identifiable {
+        case claudeDesktop = "Claude Desktop", claudeCode = "Claude Code", codex = "Codex", gemini = "Gemini CLI",
+             opencode = "opencode", cursor = "Cursor", vscode = "VS Code", lmstudio = "LM Studio", other = "Other"
+        var id: String { rawValue }
+    }
+
+    private var path: String { model.mcpExecutablePath }
+    private var jsonEntry: String {
+        "{\n  \"mcpServers\": {\n    \"minutes\": { \"command\": \"\(path)\" }\n  }\n}"
+    }
+
+    private var snippet: (text: String, where: String) {
+        switch client {
+        case .claudeDesktop: (model.claudeDesktopSnippet, "Use Add to Claude Desktop, or paste under \"mcpServers\" in claude_desktop_config.json.")
+        case .claudeCode: (model.claudeCodeCommand, "Run in Terminal.")
+        case .codex: ("codex mcp add minutes -- \"\(path)\"", "Run in Terminal. Or add [mcp_servers.minutes] with command = \"\(path)\" to ~/.codex/config.toml.")
+        case .gemini: (jsonEntry, "Merge into ~/.gemini/settings.json.")
+        case .opencode: ("opencode mcp add minutes --global -- \"\(path)\"", "Run in Terminal.")
+        case .cursor: (jsonEntry, "Merge into ~/.cursor/mcp.json.")
+        case .vscode: ("code --add-mcp '{\"name\":\"minutes\",\"command\":\"\(path)\"}'", "Run in Terminal.")
+        case .lmstudio: (jsonEntry, "In LM Studio: Program → Install → Edit mcp.json, and merge this in.")
+        case .other: (path, "Any MCP client: a stdio server with this command and no arguments.")
+        }
+    }
+
+    var body: some View {
+        Section {
+            Picker("App", selection: $client) {
+                ForEach(Client.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Text(snippet.text)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+            Text(snippet.where).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(snippet.text, forType: .string)
+                    status = "Copied."
+                }
+                if client == .claudeDesktop {
                     Button("Add to Claude Desktop") {
                         do { status = try model.addToClaudeDesktop() }
                         catch { status = error.localizedDescription }
                     }
-                    Button("Copy Config") { copy(model.claudeDesktopSnippet); status = "Copied. Paste it under \"mcpServers\" in claude_desktop_config.json." }
                 }
-                Text("Adds a “minutes” entry to Claude Desktop's config file. A backup of the old file is saved next to it.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
-
-            Section("Connect Claude Code") {
-                Text(model.claudeCodeCommand)
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                Button("Copy Command") { copy(model.claudeCodeCommand); status = "Copied. Run it in Terminal." }
-            }
-
-            if let status {
-                Text(status).font(.callout)
-            }
+            if let status { Text(status).font(.callout) }
+        } header: {
+            Text("Connect other apps")
+        } footer: {
+            Text("Minutes is a standard MCP server, so it works with any AI app that supports MCP. Every app gets the same rules: hidden meetings and folders stay hidden, and nothing can be deleted.")
+                .font(.caption).foregroundStyle(.secondary)
         }
-        .formStyle(.grouped)
-    }
-
-    private func copy(_ s: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(s, forType: .string)
+        .onChange(of: client) { status = nil }
     }
 }
 
@@ -114,13 +228,14 @@ struct PrivacySettings: View {
     var body: some View {
         Form {
             Section("What stays on this Mac") {
-                bullet("Audio is captured and transcribed on-device by macOS's speech model. Minutes has no network code.")
-                bullet("Meetings are plain files in a folder only your user account can open.")
-                bullet("Audio is discarded after transcription unless you turn on “Keep audio recordings”.")
+                bullet("Audio is captured and transcribed on-device by macOS's speech model.")
+                bullet("Meetings, audio and chats are plain files in a folder only your user account can open.")
+                bullet("Audio is kept with each meeting so you can play it back. Turn off “Keep audio recordings” to discard it after transcription.")
+                bullet("Minutes' only network code talks to a model server on this Mac, for the Local model engine, and refuses any other address.")
             }
             Section("What can leave it") {
-                bullet("When you ask Claude about a meeting, Claude reads it through the local Minutes connector, and that text is sent to Anthropic as part of your conversation.")
-                bullet("Hide a meeting (eye button) to keep it from Claude entirely, or turn Claude access off under Claude.")
+                bullet("When an AI reads a meeting (under Ask or in a connected app), that text goes to the AI's provider: Anthropic for Claude, OpenAI for Codex, and so on. With a local model it stays here.")
+                bullet("Hide a meeting (eye button) or a whole folder to keep it from every AI, or turn AI access off under AI.")
                 bullet("macOS downloads the speech model from Apple once per language.")
             }
             Section("Storage") {

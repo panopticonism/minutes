@@ -33,18 +33,29 @@ struct FoldersColumn: View {
 
     private var list: some View {
         @Bindable var model = model
-        return List(selection: $model.scope) {
+        // One selection for the whole column: the Ask row, or which meetings to show.
+        let selection = Binding<SidebarItem?>(
+            get: { model.showingAsk ? .ask : model.scope.map(SidebarItem.scope) },
+            set: { item in
+                switch item {
+                case .ask: model.showingAsk = true
+                case .scope(let s): model.showingAsk = false; model.scope = s
+                case nil: break
+                }
+            })
+        return List(selection: selection) {
             Section {
+                if model.claudeAccess { AskRow().tag(SidebarItem.ask) }
                 ScopeRow(scope: .all, symbol: "tray.full", count: model.meetings.count)
-                    .tag(FolderScope.all)
+                    .tag(SidebarItem.scope(.all))
                 if !model.folders.isEmpty {
                     ScopeRow(scope: .unfiled, symbol: "tray", count: model.meetings(in: .unfiled).count)
-                        .tag(FolderScope.unfiled)
+                        .tag(SidebarItem.scope(.unfiled))
                 }
             }
             Section {
                 if model.folders.isEmpty {
-                    Text("Group meetings by type, like “Sales calls” or “1:1s”. Then ask Claude about a whole folder.")
+                    Text("Group meetings by type, like “Sales calls” or “1:1s”. Then ask about a whole folder.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(Palette.onCobaltSecondary)
                         .padding(.vertical, 2)
@@ -53,14 +64,21 @@ struct FoldersColumn: View {
                 ForEach(model.folders) { f in
                     ScopeRow(scope: .folder(f.id), symbol: "folder", count: model.meetings(in: .folder(f.id)).count,
                              hidden: f.hiddenFromClaude)
-                        .tag(FolderScope.folder(f.id))
+                        .tag(SidebarItem.scope(.folder(f.id)))
                         .dropDestination(for: String.self) { ids, _ in
                             model.move(ids, to: f.id)
                             return true
                         }
                         .contextMenu {
+                            if model.claudeAccess {
+                                Button("Ask About This Folder…") {
+                                    model.ask(about: "In my folder “\(f.name)”, ")
+                                }
+                                .disabled(f.hiddenFromClaude)
+                                Divider()
+                            }
                             Button("Rename…") { naming = FolderNaming(folderID: f.id, name: f.name) }
-                            Toggle("Hide from Claude", isOn: Binding(get: { f.hiddenFromClaude },
+                            Toggle("Hide from AI", isOn: Binding(get: { f.hiddenFromClaude },
                                                                      set: { model.setFolderHidden(f.id, $0) }))
                             Divider()
                             Button("Delete Folder…", role: .destructive) { naming = nil; confirmDelete = f }
@@ -87,12 +105,42 @@ struct FoldersColumn: View {
             Button("Delete Folder", role: .destructive) { model.deleteFolder(f.id) }
         } message: { f in
             Text(f.hiddenFromClaude
-                 ? "Its meetings move to Unfiled and stay hidden from Claude. No meetings are deleted."
+                 ? "Its meetings move to Unfiled and stay hidden from AI. No meetings are deleted."
                  : "Its meetings move to Unfiled. No meetings are deleted.")
         }
     }
 
     @State private var confirmDelete: MeetingFolder?
+}
+
+enum SidebarItem: Hashable {
+    case ask
+    case scope(FolderScope)
+}
+
+/// The Ask row: chats with an AI about meetings, shown in place of the meeting list.
+private struct AskRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "bubble.left.and.text.bubble.right")
+                .font(.system(size: 13))
+                .foregroundStyle(Palette.onCobaltSecondary)
+                .frame(width: 18)
+            Text("Ask")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Palette.onCobalt)
+            Spacer(minLength: 4)
+            if model.chat.isRunning { ProgressView().controlSize(.mini) }
+            Text("⌘J")
+                .font(.system(size: 11))
+                .foregroundStyle(Palette.onCobaltSecondary)
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Ask about meetings")
+    }
 }
 
 /// One row in the folders column: All Meetings, Unfiled, or a folder. Dropping meetings onto a folder files them.
@@ -114,7 +162,7 @@ private struct ScopeRow: View {
                 .foregroundStyle(Palette.onCobalt)
                 .lineLimit(1)
             Spacer(minLength: 4)
-            if hidden { TintChip().help("Hidden from Claude, with every meeting in it") }
+            if hidden { TintChip().help("Hidden from AI, with every meeting in it") }
             Text("\(count)")
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(Palette.onCobaltSecondary)
@@ -298,8 +346,8 @@ struct MeetingRow: View {
                 Image(systemName: "eye.slash")
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.inkTertiary)
-                    .help("Hidden from Claude")
-                    .accessibilityLabel("Hidden from Claude")
+                    .help("Hidden from AI")
+                    .accessibilityLabel("Hidden from AI")
             }
         }
         .padding(.vertical, 3)

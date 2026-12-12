@@ -20,6 +20,7 @@ struct MeetingDetailView: View {
     @State private var loaded = false
     @State private var confirmTrash = false
     @State private var notesSave: Task<Void, Never>?
+    @State private var player: MeetingPlayer?
 
     private var meeting: Meeting? { model.meeting(id: meetingID) }
 
@@ -28,25 +29,26 @@ struct MeetingDetailView: View {
             header
             Rectangle().fill(Palette.rule).frame(height: 1)
             switch tab {
-            case .summary: SummaryTab(summary: summary)
+            case .summary:
+                SummaryTab(summary: summary, hidden: meeting.map { model.isHiddenFromClaude($0) } ?? false,
+                           aiOff: !model.claudeAccess) {
+                    model.ask(about: "Summarize my meeting “\(title)” (id \(meetingID)): decisions, action items with owners, and open questions. Save the summary to Minutes.")
+                    model.chat.send()
+                }
             case .notes:
-                TextEditor(text: $notes)
-                    .font(.system(size: 14))
-                    .lineSpacing(3)
-                    .foregroundStyle(Palette.ink)
-                    .scrollContentBackground(.hidden)
+                NotesEditor(text: $notes)
                     .frame(maxWidth: 680, alignment: .leading)
                     .padding(.horizontal, 22)
                     .padding(.vertical, 16)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .onChange(of: notes) { saveNotesSoon() }
-            case .transcript: TranscriptList(segments: segments, live: [:])
+            case .transcript:
+                TranscriptList(segments: segments, live: [:], onSeek: player.map { p in { t in p.seek(to: t); p.play() } })
             }
         }
-        .toolbar { toolbarItems }
         .task { load() }
         .onChange(of: model.revision) { reloadExternal() }
-        .onDisappear { flushNotes() }
+        .onDisappear { flushNotes(); player?.stop() }
         .confirmationDialog("Move “\(title)” to the Trash?", isPresented: $confirmTrash) {
             Button("Move to Trash", role: .destructive) { model.trash(meetingID) }
         } message: {
@@ -56,11 +58,14 @@ struct MeetingDetailView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("Title", text: $title)
-                .textFieldStyle(.plain)
-                .font(.system(size: 24, weight: .semibold))
-                .foregroundStyle(Palette.ink)
-                .onSubmit(saveTitle)
+            HStack(alignment: .center, spacing: 12) {
+                TextField("Title", text: $title)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                    .onSubmit(saveTitle)
+                headerActions
+            }
             HStack(spacing: 10) {
                 if let meeting {
                     Menu {
@@ -78,18 +83,21 @@ struct MeetingDetailView: View {
                 Text("\(TranscriptFormatter.wordCount(segments)) words").monospacedDigit()
                 if let meeting, model.isHiddenFromClaude(meeting) {
                     Text("·")
-                    Label("Hidden from Claude", systemImage: "eye.slash").labelStyle(.titleAndIcon)
+                    Label("Hidden from AI", systemImage: "eye.slash").labelStyle(.titleAndIcon)
                 }
             }
             .font(.system(size: 12.5))
             .foregroundStyle(Palette.inkSecondary)
             .lineLimit(1)
-            Picker("", selection: $tab) {
-                ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+            HStack(spacing: 18) {
+                Picker("", selection: $tab) {
+                    ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                if let player { AudioPlayerBar(player: player) }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
             .padding(.top, 4)
         }
         .padding(.horizontal, 22)
@@ -97,18 +105,19 @@ struct MeetingDetailView: View {
         .padding(.bottom, 14)
     }
 
-    @ToolbarContentBuilder
-    private var toolbarItems: some ToolbarContent {
-        ToolbarItemGroup {
-            let hiddenFolder = meeting.flatMap { model.folder(of: $0) }.flatMap { $0.hiddenFromClaude ? $0 : nil }
-            let hidden = (meeting?.hiddenFromClaude ?? false) || hiddenFolder != nil
+    /// This meeting's own actions, in its header rather than the window toolbar (which stays the same everywhere).
+    private var headerActions: some View {
+        let hiddenFolder = meeting.flatMap { model.folder(of: $0) }.flatMap { $0.hiddenFromClaude ? $0 : nil }
+        let hidden = (meeting?.hiddenFromClaude ?? false) || hiddenFolder != nil
+        return HStack(spacing: 12) {
             Toggle(isOn: Binding(get: { hidden }, set: setHidden)) {
-                Label("Hide from Claude", systemImage: hidden ? "eye.slash.fill" : "eye")
+                Label("Hide from AI", systemImage: hidden ? "eye.slash.fill" : "eye")
             }
+            .toggleStyle(.button)
             .disabled(hiddenFolder != nil)
-            .help(hiddenFolder.map { "Hidden from Claude because the folder “\($0.name)” is hidden" }
-                  ?? (hidden ? "Hidden from Claude: it can't list, search or read this meeting"
-                             : "Claude can read this meeting when you ask it to. Click to hide it."))
+            .help(hiddenFolder.map { "Hidden from AI because the folder “\($0.name)” is hidden" }
+                  ?? (hidden ? "Hidden from AI: no assistant can list, search or read this meeting"
+                             : "AI can read this meeting when you ask. Click to hide it from every AI."))
             Button {
                 copyAll()
             } label: {
@@ -116,15 +125,30 @@ struct MeetingDetailView: View {
             }
             .help("Copy the meeting as Markdown")
             Menu {
+                if model.claudeAccess {
+                    Button("Ask About This Meeting…") {
+                        let when = meeting.map { $0.startedAt.formatted(date: .abbreviated, time: .shortened) } ?? ""
+                        model.ask(about: "In my meeting “\(title)” (\(when)), ")
+                    }
+                    .disabled(hidden)
+                    Divider()
+                }
                 Button("Show in Finder") { model.revealInFinder(meetingID) }
                 Divider()
                 Button("Move to Trash…", role: .destructive) { confirmTrash = true }
             } label: {
                 Label("More", systemImage: "ellipsis.circle")
             }
+            .menuIndicator(.hidden)
+            .fixedSize()
             .help("More")
             .accessibilityLabel("More")
         }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .imageScale(.large)
+        .font(.system(size: 14))
+        .foregroundStyle(Palette.inkSecondary)
     }
 
     // MARK: Data
@@ -137,6 +161,7 @@ struct MeetingDetailView: View {
         notes = model.store.notes(id: meetingID)
         segments = model.store.transcript(id: meetingID)
         summary = model.store.summary(id: meetingID)
+        player = MeetingPlayer(store: model.store, meetingID: meetingID)
         tab = summary != nil ? .summary : (segments.isEmpty && !notes.isEmpty ? .notes : .transcript)
     }
 
@@ -195,6 +220,9 @@ struct MeetingDetailView: View {
 
 struct SummaryTab: View {
     let summary: String?
+    var hidden = false
+    var aiOff = false
+    var summarize: () -> Void = {}
 
     var body: some View {
         if let summary {
@@ -210,16 +238,19 @@ struct SummaryTab: View {
                 Text("No summary yet")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Palette.ink)
-                Text("Summaries are written by Claude, from Claude Desktop or Claude Code with Minutes connected. Try asking:")
+                Text(aiOff
+                     ? "AI access is off (Settings → AI), so no assistant can summarize it."
+                     : hidden
+                     ? "This meeting is hidden from AI, so no assistant can summarize it."
+                     : "An AI writes the summary from the transcript and your notes, using the engine chosen under Ask. It shows here once saved.")
                     .font(.system(size: 13))
                     .foregroundStyle(Palette.inkSecondary)
-                Text("“Summarize my latest meeting and save it to Minutes.”")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Palette.ink)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Palette.paperRaised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                Button(action: summarize) {
+                    Label("Summarize with AI", systemImage: "text.badge.star")
+                }
+                .controlSize(.large)
+                .disabled(hidden || aiOff)
+                .padding(.top, 4)
             }
             .frame(maxWidth: 440, alignment: .leading)
             .padding(.horizontal, 22)
@@ -234,6 +265,8 @@ struct TranscriptList: View {
     let segments: [Segment]
     let live: [Speaker: String]
     var emptyMessage = "Words appear here as they're recognized."
+    /// When the meeting has audio: clicking a turn's time plays from there.
+    var onSeek: ((TimeInterval) -> Void)?
 
     var body: some View {
         let turns = TranscriptFormatter.turns(segments)
@@ -254,7 +287,7 @@ struct TranscriptList: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(turns) { TurnView(speaker: $0.speaker, time: $0.start, text: $0.text, isLive: false) }
+                        ForEach(turns) { TurnView(speaker: $0.speaker, time: $0.start, text: $0.text, isLive: false, onSeek: onSeek) }
                         ForEach(liveLines, id: \.0) { TurnView(speaker: $0.0, time: nil, text: $0.1, isLive: true) }
                         Color.clear.frame(height: 1).id("end")
                     }
@@ -276,13 +309,24 @@ struct TurnView: View {
     let time: TimeInterval?
     let text: String
     let isLive: Bool
+    var onSeek: ((TimeInterval) -> Void)?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
             VStack(alignment: .trailing, spacing: 5) {
-                Text(time.map(TranscriptFormatter.timestamp) ?? "now")
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(Palette.inkTertiary)
+                if let time, let onSeek {
+                    Button { onSeek(time) } label: {
+                        Text(TranscriptFormatter.timestamp(time))
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(Palette.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Play from here")
+                } else {
+                    Text(time.map(TranscriptFormatter.timestamp) ?? "now")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(Palette.inkTertiary)
+                }
                 SpeakerLabel(speaker: speaker)
             }
             .frame(width: 52, alignment: .trailing)

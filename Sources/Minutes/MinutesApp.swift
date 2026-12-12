@@ -37,6 +37,9 @@ struct MinutesApp: App {
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                     .disabled(model.isStarting)
             }
+            CommandGroup(after: .newItem) {
+                AskCommand(model: model)
+            }
             CommandGroup(after: .sidebar) {
                 Button(model.curtainDrawn ? "Open Curtain" : "Draw Curtain") {
                     withAnimation(.easeOut(duration: 0.22)) { model.curtainDrawn.toggle() }
@@ -98,6 +101,12 @@ struct MenuBarMenu: View {
         Button(model.curtainDrawn ? "Open Curtain" : "Draw Curtain") { model.curtainDrawn.toggle() }
         Divider()
         Button("Open Minutes") { show() }
+        if model.claudeAccess {
+            Button("Ask About Meetings…") {
+                model.showingAsk = true
+                show()
+            }
+        }
         SettingsLink { Text("Settings…") }
         Divider()
         Button("Quit Minutes") { NSApp.terminate(nil) }
@@ -106,5 +115,35 @@ struct MenuBarMenu: View {
     private func show() {
         openWindow(id: "main")
         NSApp.activate()
+    }
+}
+
+/// File ▸ Ask About Meetings… (⌘J): shows Ask in the main window.
+struct AskCommand: View {
+    let model: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Ask About Meetings…") {
+            openWindow(id: "main")
+            model.showingAsk = true
+            NSApp.activate()
+        }
+        .keyboardShortcut("j", modifiers: .command)
+        .disabled(!model.claudeAccess)
+    }
+}
+
+/// Toolbar button: switches the window to Ask (or back to the meetings).
+struct AskButton: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button {
+            model.showingAsk.toggle()
+        } label: {
+            Label("Ask", systemImage: model.showingAsk ? "bubble.left.and.text.bubble.right.fill" : "bubble.left.and.text.bubble.right")
+        }
+        .help(model.showingAsk ? "Back to meetings" : "Ask an AI about your meetings (⌘J)")
     }
 }

@@ -25,14 +25,12 @@ struct RecordingView: View {
             HSplitView {
                 VStack(alignment: .leading, spacing: 8) {
                     PaneTitle("Your notes")
-                    TextEditor(text: $session.notes)
-                        .font(.system(size: 14))
-                        .lineSpacing(3)
-                        .foregroundStyle(Palette.ink)
-                        .scrollContentBackground(.hidden)
+                    NotesEditor(text: $session.notes, prompt: "Type notes while you talk…",
+                                hint: "Saved with the meeting.", focusOnAppear: false)
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 14)
+                .padding(.bottom, 14)
                 .frame(minWidth: 240, idealWidth: 340)
                 .background(Palette.paperRaised)
 

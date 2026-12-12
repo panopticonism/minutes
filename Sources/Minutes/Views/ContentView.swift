@@ -11,11 +11,15 @@ struct ContentView: View {
             FoldersColumn()
                 .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 300)
         } content: {
-            MeetingsColumn(query: $query)
-                .navigationSplitViewColumnWidth(min: 240, ideal: 290, max: 420)
+            Group {
+                if model.showingAsk { ChatsColumn() } else { MeetingsColumn(query: $query) }
+            }
+            .navigationSplitViewColumnWidth(min: 240, ideal: 290, max: 420)
         } detail: {
             Group {
-                if let session = model.recording, model.selection == session.meeting.id {
+                if model.showingAsk {
+                    ConversationView()
+                } else if let session = model.recording, model.selection == session.meeting.id {
                     RecordingView(session: session)
                 } else if let id = model.selection, model.meeting(id: id) != nil {
                     MeetingDetailView(meetingID: id).id(id)
@@ -40,6 +44,7 @@ struct ContentView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                if model.claudeAccess { AskButton() }
                 CurtainButton()
                 RecordButton()
             }
@@ -115,7 +120,7 @@ struct EmptyStateView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Fact(symbol: "lock", text: "Audio and transcripts never leave this Mac.")
                 Fact(symbol: "envelope", text: "Sharing your screen? Draw the curtain with ⌥⌘P. Recording carries on underneath.")
-                Fact(symbol: "text.bubble", text: "Ask Claude about a meeting later. It only sees the meetings you don't hide.")
+                Fact(symbol: "text.bubble", text: "Ask about your meetings with ⌘J, using Claude, another agent or a local model. Hidden meetings stay hidden.")
             }
             .padding(.top, 6)
         }

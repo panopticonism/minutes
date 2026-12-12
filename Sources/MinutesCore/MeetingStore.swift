@@ -9,7 +9,7 @@ import Foundation
 ///         meeting.json     metadata
 ///         transcript.json  [Segment]
 ///         notes.md         the user's own notes
-///         summary.md       written by Claude through MCP (optional)
+///         summary.md       written by an AI through MCP (optional)
 ///         me.m4a, them.m4a only if "Keep audio" is on
 ///
 /// Folders are created owner-only (0700).
@@ -33,7 +33,7 @@ public final class MeetingStore: @unchecked Sendable {
     // MARK: Paths
 
     /// A meeting id is a single, plain path component. Anything else (slashes, `..`, hidden names) is rejected,
-    /// so ids that come from Claude can never point outside the meetings folder.
+    /// so ids that come from an AI client can never point outside the meetings folder.
     public static func isValidID(_ id: String) -> Bool {
         guard !id.isEmpty, id.count <= 128, !id.hasPrefix("."), !id.contains("..") else { return false }
         return id.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || "-_.".unicodeScalars.contains($0) }
@@ -153,7 +153,7 @@ public final class MeetingStore: @unchecked Sendable {
 
     public var foldersURL: URL { root.appendingPathComponent("folders.json") }
 
-    /// Names that would be confusing next to the app's own rows (and to Claude, which addresses folders by name).
+    /// Names that would be confusing next to the app's own rows (and to the AI, which addresses folders by name).
     public static let reservedFolderNames = ["unfiled", "all meetings", "all"]
 
     /// All folders, sorted by name the way Finder sorts.
@@ -202,7 +202,7 @@ public final class MeetingStore: @unchecked Sendable {
     }
 
     /// Removes the folder; its meetings become unfiled, never deleted. Meetings of a folder that was hidden from
-    /// Claude stay hidden individually, so deleting a folder never exposes anything.
+    /// the AI stay hidden individually, so deleting a folder never exposes anything.
     public func deleteFolder(id: String) throws {
         guard let folder = meetingFolder(id: id) else { throw FolderError.notFound }
         for var m in meetings() where m.folderID == id {
@@ -220,7 +220,7 @@ public final class MeetingStore: @unchecked Sendable {
         try save(m)
     }
 
-    /// True when Claude must not see the meeting: hidden itself, or filed in a hidden folder.
+    /// True when the AI must not see the meeting: hidden itself, or filed in a hidden folder.
     public func isHiddenFromClaude(_ m: Meeting, folders: [MeetingFolder]) -> Bool {
         m.hiddenFromClaude || (m.folderID.flatMap { id in folders.first { $0.id == id } }?.hiddenFromClaude ?? false)
     }

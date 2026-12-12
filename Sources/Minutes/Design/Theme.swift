@@ -98,7 +98,7 @@ struct TintPattern: View {
     }
 }
 
-/// A small swatch of tint, used to mark meetings hidden from Claude.
+/// A small swatch of tint, used to mark meetings hidden from AI.
 struct TintChip: View {
     var body: some View {
         TintPattern(line: Color.white.opacity(0.35), ground: .clear, spacing: 3, amplitude: 0.8, period: 6)
@@ -106,7 +106,7 @@ struct TintChip: View {
             .frame(width: 16, height: 11)
             .clipShape(RoundedRectangle(cornerRadius: 2.5, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 2.5, style: .continuous).strokeBorder(Color.white.opacity(0.45), lineWidth: 0.75))
-            .accessibilityLabel("Hidden from Claude")
+            .accessibilityLabel("Hidden from AI")
     }
 }
 

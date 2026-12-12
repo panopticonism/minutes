@@ -30,7 +30,7 @@ public struct Meeting: Codable, Hashable, Sendable, Identifiable {
     public var title: String
     public var startedAt: Date
     public var endedAt: Date?
-    /// Hidden meetings never reach Claude: the MCP server acts as if they don't exist.
+    /// Hidden meetings never reach an AI: the MCP server acts as if they don't exist.
     public var hiddenFromClaude: Bool
     /// BCP-47 locale the transcript was made in.
     public var locale: String?
@@ -69,7 +69,7 @@ public struct Meeting: Codable, Hashable, Sendable, Identifiable {
 public struct MeetingFolder: Codable, Hashable, Sendable, Identifiable {
     public var id: String
     public var name: String
-    /// Hides every meeting in the folder from Claude, on top of each meeting's own switch.
+    /// Hides every meeting in the folder from AI, on top of each meeting's own switch.
     public var hiddenFromClaude: Bool
     public var createdAt: Date
 
@@ -100,7 +100,8 @@ public enum FolderScope: Hashable, Sendable {
 
 /// Settings both the app and the MCP server read, kept next to the meetings.
 public struct SharedSettings: Codable, Sendable, Equatable {
-    /// Master switch: when off, every MCP tool refuses.
+    /// Master switch for AI access (any MCP client, and the in-app chat): when off, every tool refuses.
+    /// The key keeps its old name so existing settings files still load.
     public var claudeAccess: Bool
 
     public init(claudeAccess: Bool = true) { self.claudeAccess = claudeAccess }

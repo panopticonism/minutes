@@ -2,19 +2,19 @@ import Foundation
 
 /// JSON-RPC handling for the stdio MCP server. One request in, at most one response out.
 ///
-/// Privacy rules enforced here, not left to Claude:
+/// Privacy rules enforced here, not left to the AI client (Claude, Codex, Gemini, opencode, a local model…):
 /// - The master switch (`SharedSettings.claudeAccess`) off → every tool call is refused.
-/// - Meetings marked "Hide from Claude", and every meeting in a folder marked so, are invisible: not listed, not
+/// - Meetings marked "Hide from AI", and every meeting in a folder marked so, are invisible: not listed, not
 ///   searchable, not readable, not writable. Hidden folders are invisible too.
-/// - Claude can read folders but not create, rename, delete or move anything between them.
-/// - Writes are limited to a meeting's title and its Claude summary. Transcripts, the user's notes and audio
+/// - The AI can read folders but not create, rename, delete or move anything between them.
+/// - Writes are limited to a meeting's title and its AI-written summary. Transcripts, the user's notes and audio
 ///   are never changed, and nothing can be deleted.
 public final class MCPServer {
     public static let modernVersion = "2026-07-28"
     public static let legacyVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
     public static let version = "0.2.0"
 
-    static let instructions = """
+    public static let instructions = """
     Minutes holds the user's recorded meetings, transcribed on their Mac. In transcripts, "Me" is the user \
     (their microphone) and "Them" is everyone else (audio the computer played), so remote participants are not \
     told apart. Timestamps count from the start of the meeting. The user files meetings into folders by type \
@@ -130,7 +130,7 @@ public final class MCPServer {
         "description": "Only meetings in this folder (name from list_folders, any case). \"Unfiled\" means meetings in no folder.",
     ]
 
-    static let tools: [[String: Any]] = [
+    public static let tools: [[String: Any]] = [
         [
             "name": "list_folders",
             "title": "List folders",
@@ -243,12 +243,24 @@ public final class MCPServer {
         ],
     ]
 
+    /// Runs a tool in-process (the in-app chat with a local model uses this). Same rules as over MCP.
+    public func callTool(_ name: String, arguments: [String: Any]) -> (text: String, isError: Bool) {
+        do {
+            let out = try call(name, arguments)
+            return (out.text, out.isError)
+        } catch let e as ToolError {
+            return (e.message, true)
+        } catch {
+            return (error.localizedDescription, true)
+        }
+    }
+
     func call(_ name: String, _ args: [String: Any]) throws -> Output {
         guard Self.tools.contains(where: { $0["name"] as? String == name }) else {
             throw ToolError(message: "Unknown tool: \(name)")
         }
         guard store.loadSettings().claudeAccess else {
-            return Output(text: "Claude access is turned off in the Minutes app (Settings → Claude). Ask the user to turn it on if they want you to read their meetings.", isError: true)
+            return Output(text: "AI access is turned off in the Minutes app (Settings → AI). Ask the user to turn it on if they want you to read their meetings.", isError: true)
         }
         switch name {
         case "list_folders": return listFolders()

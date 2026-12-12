@@ -31,12 +31,16 @@ SF Pro throughout, sized explicitly: 24 semibold titles, 14 body with 3pt line s
 
 ## Layout
 
-Three columns, like Notes and Voice Memos: folders on the tinted shell (All Meetings, Unfiled, then the user's folders, with New Folder pinned at the bottom), meetings on the raised ground grouped by day, and the meeting itself on the workspace. Search sits in the toolbar and covers the open folder. A folder hidden from Claude carries the tint chip; a meeting hidden from Claude, by itself or through its folder, carries an eye-slash in its row.
+Three columns, like Notes and Voice Memos: folders on the tinted shell (All Meetings, Unfiled, then the user's folders, with New Folder pinned at the bottom), meetings on the raised ground grouped by day, and the meeting itself on the workspace. Search sits in the toolbar and covers the open folder. A folder hidden from AI carries the tint chip; a meeting hidden from AI, by itself or through its folder, carries an eye-slash in its row.
+
+**Ask** is the first row of the folders column. Selecting it swaps the two right columns: saved chats (newest first, New Chat pinned at the top) on the raised ground, and the conversation on the workspace. Answers render as markdown at reading measure, with the agent's steps ("Read folder …") in small tertiary type above them and the engine named below. The question box sits at the bottom with the engine picker and one plain line saying where the text goes; Local model is the only one marked in the Them green, because nothing leaves the Mac.
+
+**Notes** are an outlined page (raised ground, rule border, accent border when focused) with a tertiary prompt while empty, so it reads as writable at a glance.
 
 ## Components
 
 - `TintPattern`: rows of 1pt sine waves, 7pt apart, alternate rows half a period out of phase.
-- `TintChip`: a small swatch of tint marking a folder hidden from Claude.
+- `TintChip`: a small swatch of tint marking a folder hidden from AI.
 - `SpeakerLabel`: Me filled, Them outlined, so speaker is never colour alone.
 - `RecordingStamp`: vermilion outline, REC and elapsed time. Deliberately still (no pulse) so it doesn't draw eyes on a shared screen.
 - `LevelMeter`: eight bars in the speaker's colour beside its label.

@@ -12,7 +12,7 @@ struct RecordingPrefs {
         let id = d.string(forKey: Prefs.localeID) ?? ""
         return RecordingPrefs(locale: id.isEmpty ? Prefs.defaultLocale : Locale(identifier: id),
                               echoCancellation: d.bool(forKey: Prefs.echoCancellation),
-                              keepAudio: d.bool(forKey: Prefs.keepAudio))
+                              keepAudio: d.object(forKey: Prefs.keepAudio) as? Bool ?? true)
     }
 }
 

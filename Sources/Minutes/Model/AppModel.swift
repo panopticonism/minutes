@@ -4,11 +4,15 @@ import Observation
 
 @MainActor @Observable
 final class AppModel {
-    let store = MeetingStore()
+    let store: MeetingStore
+    /// Chats shown under Ask in the sidebar.
+    let chat: ChatModel
     private(set) var meetings: [Meeting] = []
     private(set) var folders: [MeetingFolder] = []
     /// The folders column: which meetings the middle column shows, and where new recordings are filed.
     var scope: FolderScope? = .all
+    /// The Ask row in the sidebar is selected: the window shows chats instead of meetings.
+    var showingAsk = false
     var selection: String?
     private(set) var recording: RecordingSession?
     private(set) var isStarting = false
@@ -21,6 +25,11 @@ final class AppModel {
     var claudeAccess: Bool {
         didSet {
             guard claudeAccess != oldValue else { return }
+            if !claudeAccess {
+                // No AI may read meetings now, so Ask goes away entirely (and anything running stops).
+                chat.stop()
+                showingAsk = false
+            }
             do { try store.saveSettings(SharedSettings(claudeAccess: claudeAccess)) }
             catch { errorMessage = "Couldn't save the setting: \(error.localizedDescription)" }
         }
@@ -31,6 +40,9 @@ final class AppModel {
     @ObservationIgnored private var watcher: DirectoryWatcher?
 
     init() {
+        let store = MeetingStore()
+        self.store = store
+        self.chat = ChatModel(store: store)
         try? store.ensureDirectories()
         claudeAccess = store.loadSettings().claudeAccess
         reload()
@@ -53,6 +65,13 @@ final class AppModel {
     }
 
     func meeting(id: String) -> Meeting? { meetings.first { $0.id == id } }
+
+    /// Shows Ask with a fresh chat and the question started, e.g. "In my folder “Sales calls”, ".
+    func ask(about scope: String?) {
+        guard claudeAccess else { return }
+        chat.newChat(draft: scope ?? "")
+        showingAsk = true
+    }
 
     // MARK: Folders
 
@@ -146,6 +165,7 @@ final class AppModel {
             recording = session
             reload()
             selection = meeting.id
+            showingAsk = false // a new recording always comes to the front
             do {
                 try await session.start(prefs: .current())
             } catch {
