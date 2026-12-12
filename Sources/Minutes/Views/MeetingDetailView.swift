@@ -288,6 +288,7 @@ struct MeetingDetailView: View {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         m.speakerNames[key] = n.isEmpty ? nil : n
         model.update(m)
+        model.learnVoice(key, name: n, meetingID: m.id)
     }
 
     /// Runs the vocabulary over the saved transcript (for lists made after the meeting).

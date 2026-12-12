@@ -176,6 +176,12 @@ extension Voices {
     /// name given to Them); the next ones become "them-2", "them-3", … in the order they first speak.
     /// With only one voice found, every line goes back to plain "them". The user's own lines are untouched.
     public static func assign(_ turns: [SpeakerTurn], to segments: [Segment]) -> [Segment] {
+        assignment(turns, to: segments).segments
+    }
+
+    /// The labelled segments, and which voice key each speaker found in the audio became
+    /// ("them", "them-2"…), so a voiceprint can follow its speaker.
+    public static func assignment(_ turns: [SpeakerTurn], to segments: [Segment]) -> (segments: [Segment], keys: [String: String]) {
         func best(for seg: Segment) -> String? {
             var overlap: [String: TimeInterval] = [:]
             for t in turns {
@@ -208,6 +214,8 @@ extension Voices {
             }
             out[i].voice = rank == 0 ? nil : "them-\(rank + 1)"
         }
-        return out
+        var keys: [String: String] = [:]
+        for (rank, s) in order.enumerated() { keys[s] = rank == 0 ? "them" : "them-\(rank + 1)" }
+        return (out, keys)
     }
 }

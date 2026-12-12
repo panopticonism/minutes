@@ -40,6 +40,8 @@ enum Prefs {
     /// After a meeting, tell apart the people on the other side (on by default; needs kept audio).
     static let separateSpeakers = "separateSpeakers"
     static var separatesSpeakers: Bool { UserDefaults.standard.object(forKey: separateSpeakers) as? Bool ?? true }
+    static let recognizeVoices = "recognizeVoices"
+    static var recognizesVoices: Bool { UserDefaults.standard.object(forKey: recognizeVoices) as? Bool ?? true }
     /// "dark" (default), "light" or "system".
     static let appearance = "appearance"
     /// The user asked for English meetings; use their regional English if the Mac is set to one.

@@ -70,6 +70,7 @@ struct RecordingSettings: View {
                  ? "This copy of Minutes was built without the speaker models."
                  : "After a meeting, Minutes listens to the saved audio of the other side on this Mac and labels who said what: Them, Speaker 2, Speaker 3… Rename them from the transcript. Needs Keep audio recordings.")
                 .font(.caption).foregroundStyle(.secondary)
+            KnownVoicesSettings(available: keepAudio && separateSpeakers && SpeakerSeparation.isAvailable)
             CallSettings()
             CalendarSettings()
             Section("Words and names") {
@@ -385,5 +386,42 @@ private struct PromptSettings: View {
             Text("Type / in Ask's question box to use one, or right-click a question you asked to save it.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+}
+
+/// Voices Minutes recognises: learned when you name a speaker, used to label them in later meetings.
+private struct KnownVoicesSettings: View {
+    let available: Bool
+    @Environment(AppModel.self) private var model
+    @AppStorage(Prefs.recognizeVoices) private var recognizeVoices = true
+    @State private var prints: [Voiceprint] = []
+
+    var body: some View {
+        Section("Known voices") {
+            Toggle("Recognise voices you've named", isOn: $recognizeVoices)
+                .disabled(!available)
+            Text("When you name a speaker in a transcript, Minutes remembers that voice and names it in later meetings. Voiceprints stay on this Mac and no AI can read them.")
+                .font(.caption).foregroundStyle(.secondary)
+            if prints.isEmpty {
+                Text("No voices yet. Name a speaker in a meeting's transcript to add one.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(prints) { print in
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(print.name)
+                        Text("Learned from \(print.samples.count) \(print.samples.count == 1 ? "meeting" : "meetings")")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Forget") {
+                        try? model.store.forgetVoice(id: print.id)
+                        model.voiceprintsRevision += 1
+                    }
+                }
+            }
+        }
+        .onAppear { prints = model.store.voiceprints() }
+        .onChange(of: model.voiceprintsRevision) { prints = model.store.voiceprints() }
     }
 }

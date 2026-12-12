@@ -486,3 +486,55 @@ private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any]) ->
         #expect(Voices.assign(turns, to: segments).map(\.voiceKey) == ["them", "them-2", "them"])
     }
 }
+
+@Suite struct VoiceRecognitionTests {
+    /// A unit vector mostly along axis `i`, with a little of axis `j`.
+    func v(_ i: Int, _ j: Int = 0, _ mix: Float = 0) -> [Float] {
+        var x = [Float](repeating: 0, count: 8)
+        x[i] = 1
+        x[j] += mix
+        return x
+    }
+
+    @Test func assignmentReportsEachSpeakersKey() {
+        var a = Segment(speaker: .them, start: 0, end: 2, text: "x")
+        var b = Segment(speaker: .them, start: 3, end: 5, text: "y")
+        a.voice = nil; b.voice = nil
+        let turns = [SpeakerTurn(start: 0, end: 2, speaker: "S4"), SpeakerTurn(start: 3, end: 5, speaker: "S1")]
+        #expect(Voices.assignment(turns, to: [a, b]).keys == ["S4": "them", "S1": "them-2"])
+        #expect(Voices.assignment([turns[0]], to: [a]).keys == ["S4": "them"])
+    }
+
+    @Test func namesKnownVoicesOnceEach() {
+        let prints = [Voiceprint(name: "Dana", samples: [v(1)]), Voiceprint(name: "Lars", samples: [v(2)])]
+        let voices = ["them": v(2, 3, 0.2), "them-2": v(1), "them-3": v(5)]
+        #expect(VoiceMatch.names(for: voices, from: prints) == ["them": "Lars", "them-2": "Dana"])
+        // Two voices close to Dana: only the closer one gets the name.
+        let twins = ["them": v(1), "them-2": v(1, 4, 0.3)]
+        #expect(VoiceMatch.names(for: twins, from: prints) == ["them": "Dana"])
+    }
+
+    @Test func unclearVoicesStayUnnamed() {
+        // Equally like two people: no name rather than a guess.
+        let prints = [Voiceprint(name: "Dana", samples: [v(1)]), Voiceprint(name: "Lars", samples: [v(2)])]
+        var between = [Float](repeating: 0, count: 8)
+        between[1] = 1; between[2] = 1
+        #expect(VoiceMatch.names(for: ["them": between], from: prints).isEmpty)
+        #expect(VoiceMatch.names(for: ["them": v(6)], from: prints).isEmpty)
+    }
+
+    @Test func learningMergesByNameAndKeepsFewSamples() throws {
+        let store = try tempStore()
+        try store.learnVoice("Dana", sample: v(1))
+        try store.learnVoice("dana ", sample: v(1))          // same sample, any case: nothing new
+        try store.learnVoice("Dana", sample: v(1, 2, 0.1))
+        #expect(store.voiceprints().count == 1)
+        #expect(store.voiceprints()[0].samples.count == 2)
+        for k in 0..<20 { try store.learnVoice("Dana", sample: v(1, 3, Float(k) / 100)) }
+        #expect(store.voiceprints()[0].samples.count == Voiceprint.maxSamples)
+        let attrs = try FileManager.default.attributesOfItem(atPath: store.voicesURL.path)
+        #expect((attrs[.posixPermissions] as? Int) == 0o600)
+        try store.forgetVoice(id: store.voiceprints()[0].id)
+        #expect(store.voiceprints().isEmpty)
+    }
+}

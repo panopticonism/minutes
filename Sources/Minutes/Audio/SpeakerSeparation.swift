@@ -32,17 +32,18 @@ enum SpeakerSeparation {
 
     static var isAvailable: Bool { modelsURL != nil }
 
-    /// Who spoke when in this audio file.
-    static func turns(in audio: URL) async throws -> [SpeakerTurn] {
+    /// Who spoke when in this audio file, and each speaker's voice embedding (speaker id → 256 numbers).
+    static func turns(in audio: URL) async throws -> (turns: [SpeakerTurn], voices: [String: [Float]]) {
         guard let dir = modelsURL else { throw Failure.modelsMissing }
         guard FileManager.default.fileExists(atPath: audio.path) else { throw Failure.noAudio }
         let models = try loadModels(from: dir)
         let manager = OfflineDiarizerManager(config: .default)
         manager.initialize(models: models)
         let result = try await manager.process(audio)
-        return result.segments.map {
+        let turns = result.segments.map {
             SpeakerTurn(start: TimeInterval($0.startTimeSeconds), end: TimeInterval($0.endTimeSeconds), speaker: $0.speakerId)
         }
+        return (turns, result.speakerDatabase ?? [:])
     }
 
     private static func loadModels(from dir: URL) throws -> OfflineDiarizerModels {

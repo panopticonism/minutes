@@ -315,21 +315,58 @@ final class AppModel {
             defer { findingSpeakers.remove(id) }
             do {
                 let audio = try store.audioURL(for: id, speaker: .them)
-                let turns = try await Task.detached(priority: .utility) { try await SpeakerSeparation.turns(in: audio) }.value
+                let found = try await Task.detached(priority: .utility) { try await SpeakerSeparation.turns(in: audio) }.value
                 // Read the transcript only now, so edits made while this ran aren't lost.
                 let segments = store.transcript(id: id)
-                let labelled = Voices.assign(turns, to: segments)
+                let (labelled, keys) = Voices.assignment(found.turns, to: segments)
                 if labelled != segments { try store.saveTranscript(labelled, id: id) }
+                // Keep each voice's embedding with the meeting, so naming a speaker later teaches Minutes the voice.
+                var embeddings: [String: [Float]] = [:]
+                for (speaker, key) in keys { if let e = found.voices[speaker] { embeddings[key] = e } }
+                try store.saveSpeakerEmbeddings(embeddings, id: id)
+                let recognized = recognizeVoices(embeddings, in: id)
                 revision += 1
                 if !quiet {
                     let voices = Set(labelled.filter { $0.speaker == .them }.map(\.voiceKey)).count
-                    errorMessage = voices > 1 ? "Found \(voices) speakers on the other side." : "Only one speaker found on the other side."
+                    let named = recognized.isEmpty ? "" : " Recognised " + ListFormatter.localizedString(byJoining: recognized.sorted()) + "."
+                    errorMessage = (voices > 1 ? "Found \(voices) speakers on the other side." : "Only one speaker found on the other side.") + named
                 }
             } catch {
                 if !quiet { errorMessage = "Couldn't tell the speakers apart: \(error.localizedDescription)" }
             }
         }
     }
+
+    /// Names voices Minutes has heard before (you named them in an earlier meeting). Speakers you've
+    /// already named in this meeting keep their names. Returns the names it gave.
+    @discardableResult
+    private func recognizeVoices(_ embeddings: [String: [Float]], in id: String) -> [String] {
+        guard Prefs.recognizesVoices, !embeddings.isEmpty, var m = store.meeting(id: id) else { return [] }
+        let prints = store.voiceprints()
+        guard !prints.isEmpty else { return [] }
+        let open = embeddings.filter { m.speakerNames[$0.key] == nil }
+        let taken = Set(m.speakerNames.values.map { $0.lowercased() })
+        let names = VoiceMatch.names(for: open, from: prints.filter { !taken.contains($0.name.lowercased()) })
+        guard !names.isEmpty else { return [] }
+        for (key, name) in names { m.speakerNames[key] = name }
+        try? store.save(m)
+        reload()
+        return Array(names.values)
+    }
+
+    /// Naming a speaker teaches Minutes that voice, when the meeting has its embedding.
+    func learnVoice(_ key: String, name: String, meetingID: String) {
+        guard Prefs.recognizesVoices, !name.isEmpty, let sample = store.speakerEmbeddings(id: meetingID)[key] else { return }
+        do {
+            try store.learnVoice(name, sample: sample)
+            voiceprintsRevision += 1
+        } catch {
+            errorMessage = "Couldn't remember \(name)'s voice: \(error.localizedDescription)"
+        }
+    }
+
+    /// Bumps when voiceprints change, so Settings redraws its list.
+    var voiceprintsRevision = 0
 
     // MARK: Editing
 
