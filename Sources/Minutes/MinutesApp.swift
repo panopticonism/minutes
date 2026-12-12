@@ -11,6 +11,22 @@ enum Main {
         if let i = args.firstIndex(of: "--selftest-record") {
             let seconds = args.indices.contains(i + 1) ? Double(args[i + 1]) ?? 10 : 10
             SelfTest.run(seconds: seconds)
+        } else if let mode = ["--preview-upcoming", "--preview-call"].first(where: args.contains),
+                  ProcessInfo.processInfo.environment["MINUTES_DATA_DIR"] == nil,
+                  NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+                      .contains(where: { $0.processIdentifier != getpid() }) {
+            // Minutes is already open: show the preview there, so there's still only one menu bar item.
+            // The open copy answers; one from before previews existed stays silent.
+            var answered = false
+            let center = DistributedNotificationCenter.default()
+            let token = center.addObserver(forName: AppModel.previewAck, object: nil, queue: .main) { _ in answered = true }
+            center.postNotificationName(AppModel.previewNote, object: mode, userInfo: nil, deliverImmediately: true)
+            let deadline = Date().addingTimeInterval(2)
+            while !answered && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+            center.removeObserver(token)
+            print(answered
+                ? "Showing the preview in the Minutes that's already open."
+                : "The Minutes that's open is an older version. Quit it from its menu bar item, open Minutes again, then run this again.")
         } else {
             MinutesApp.main()
         }
@@ -35,6 +51,8 @@ struct MinutesApp: App {
                 }
         }
         .defaultSize(width: 1100, height: 720)
+        // Opened at login, Minutes starts in the menu bar only.
+        .defaultLaunchBehavior(LoginItem.isEnabled ? .suppressed : .automatic)
         .commands {
             CommandGroup(after: .newItem) {
                 Button(model.isRecording ? "Stop Recording" : "Start Recording") { model.toggleRecording() }
@@ -49,6 +67,11 @@ struct MinutesApp: App {
             CommandGroup(after: .newItem) {
                 AskCommand(model: model)
             }
+            // The app menu's Settings item, without the system's "…".
+            CommandGroup(replacing: .appSettings) {
+                SettingsLink { Text("Settings") }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
             CommandGroup(after: .sidebar) {
                 Button(model.curtainDrawn ? "Open Curtain" : "Draw Curtain") {
                     withAnimation(.easeOut(duration: 0.22)) { model.curtainDrawn.toggle() }
@@ -61,6 +84,7 @@ struct MinutesApp: App {
             MenuBarMenu().environment(model)
         } label: {
             MenuBarLabel().environment(model)
+                .onAppear { delegate.model = model }
         }
 
         Settings {
@@ -71,6 +95,29 @@ struct MinutesApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
+
+    /// With no window open Minutes lives in the menu bar alone: no Dock icon, no app menu.
+    /// Opening a window (from the menu bar, Spotlight or Finder) brings both back.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if LoginItem.isEnabled { NSApp.setActivationPolicy(.accessory) }
+        let center = NotificationCenter.default
+        center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { note in
+            guard let w = note.object as? NSWindow, Self.isAppWindow(w) else { return }
+            MainActor.assumeIsolated { NSApp.setActivationPolicy(.regular) }
+        }
+        center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
+            guard let closing = note.object as? NSWindow, Self.isAppWindow(closing) else { return }
+            MainActor.assumeIsolated {
+                let othersOpen = NSApp.windows.contains { $0 !== closing && $0.isVisible && Self.isAppWindow($0) }
+                if !othersOpen { NSApp.setActivationPolicy(.accessory) }
+            }
+        }
+    }
+
+    /// A real window (main or Settings), not the menu bar item, its menu or the call card.
+    @MainActor private static func isAppWindow(_ w: NSWindow) -> Bool {
+        w.styleMask.contains(.titled) && !(w is NSPanel)
+    }
 
     /// Quitting mid-meeting finishes the transcript and saves before the app goes away.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -91,9 +138,18 @@ struct MenuBarLabel: View {
             Image(systemName: session.isPaused ? "pause.circle.fill" : "record.circle.fill")
             // With the curtain drawn the menu bar stays quiet too: no running timer on a shared screen.
             if !model.curtainDrawn { Text(TranscriptFormatter.timestamp(session.elapsed)) }
+        } else if let next = model.upcoming {
+            // One item: the icon with the next meeting's name and when it starts, as a single line of text
+            // (the menu bar sizes plain text and images; a stack of views can end up hidden).
+            Text("\(Image(systemName: "waveform")) \(MenuBarLabel.short(next.title)) · \(next.shortWhen(from: model.clock))")
         } else {
             Image(systemName: "waveform")
         }
+    }
+
+    /// Kept short so it fits beside the notch: a crowded menu bar moves items that don't fit behind «.
+    static func short(_ title: String) -> String {
+        title.count > 16 ? String(title.prefix(15)).trimmingCharacters(in: .whitespaces) + "…" : title
     }
 }
 
@@ -102,6 +158,16 @@ struct MenuBarMenu: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        if let next = model.upcoming, !model.isRecording {
+            Section("Up next, \(next.when(from: model.clock))") {
+                Button("Record “\(next.title)”") {
+                    show()
+                    Task { await model.startRecording(event: next) }
+                }
+                Text(next.detailLine)
+            }
+            Divider()
+        }
         Button(model.isRecording ? "Stop Recording" : "Start Recording") {
             if !model.isRecording { show() }
             model.toggleRecording()
@@ -119,7 +185,7 @@ struct MenuBarMenu: View {
                 show()
             }
         }
-        SettingsLink { Text("Settings…") }
+        SettingsLink { Text("Settings") }
         Divider()
         Button("Quit Minutes") { NSApp.terminate(nil) }
     }

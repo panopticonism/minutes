@@ -41,6 +41,12 @@ final class AppModel {
     @ObservationIgnored private var watcher: DirectoryWatcher?
     /// Notices calls starting and ending (see CallDetector).
     let calls = CallDetector()
+    /// The next calendar meeting, for the menu bar (nil without calendar naming).
+    private(set) var upcoming: CalendarLink.Event?
+    /// Ticks so "in 10 min" stays current.
+    private(set) var clock = Date()
+    @ObservationIgnored private var upcomingTimer: Timer?
+    @ObservationIgnored private var previewEvent: CalendarLink.Event?
     let prompts = PromptLibrary()
     /// A citation was clicked: the meeting view opens its transcript at this time and plays from there.
     var pendingCitation: (meetingID: String, time: TimeInterval)?
@@ -61,20 +67,70 @@ final class AppModel {
         calls.onStart = { [weak self] call in self?.callStarted(call) }
         calls.onEnd = { [weak self] call in self?.callEnded(call) }
         calls.start()
+
+        refreshUpcoming()
+        upcomingTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshUpcoming() }
+        }
+        // `--preview-upcoming` fakes a meeting in 10 minutes; `--preview-call` also shows the call card.
+        // A copy already running gets the request (a notification on this Mac only) so there's one menu bar item.
+        DistributedNotificationCenter.default().addObserver(forName: Self.previewNote, object: nil, queue: .main) { [weak self] note in
+            let mode = note.object as? String
+            MainActor.assumeIsolated { self?.preview(mode) }
+            DistributedNotificationCenter.default().postNotificationName(
+                Self.previewAck, object: nil, userInfo: nil, deliverImmediately: true)
+        }
+        let args = CommandLine.arguments
+        if let mode = ["--preview-upcoming", "--preview-call"].first(where: args.contains) {
+            preview(mode)
+        }
+    }
+
+    static let previewNote = Notification.Name("local.minutes.preview")
+    static let previewAck = Notification.Name("local.minutes.preview.ack")
+
+
+    /// Shows a made-up meeting (and, for `--preview-call`, the call card) to see how they look.
+    func preview(_ mode: String?) {
+        let call = mode == "--preview-call"
+        previewEvent = .sample(startingIn: call ? 0.5 : 10)
+        refreshUpcoming()
+        guard call else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            self?.callStarted(CallDetector.Call(bundleID: "com.apple.FaceTime", appName: "FaceTime"), preview: true)
+        }
+    }
+
+    private func refreshUpcoming() {
+        clock = Date()
+        upcoming = previewEvent ?? CalendarLink.shared.nextEvent()
+    }
+
+    /// The meeting a call or recording right now belongs to: going on, or starting within a few minutes.
+    var eventNow: CalendarLink.Event? {
+        CalendarLink.shared.currentEvent() ?? previewEvent.flatMap { $0.start.timeIntervalSinceNow < 10 * 60 ? $0 : nil }
     }
 
     // MARK: Calls
 
-    private func callStarted(_ call: CallDetector.Call) {
+    private func callStarted(_ call: CallDetector.Call, preview: Bool = false) {
         guard recording == nil, !isStarting else { return }
-        switch CallPrefs.mode {
+        let event = eventNow
+        switch preview ? .ask : CallPrefs.mode {
         case .off: return
-        case .record: Task { await startRecording() }
+        case .record: Task { await startRecording(event: event) }
         case .ask:
-            CallPrompt.show(appName: call.appName, eventTitle: CalendarLink.shared.currentEvent()?.title) { [weak self] in
-                Task { await self?.startRecording() }
+            CallPrompt.show(call: call, event: event, folder: scopeFolderName, preview: preview) { [weak self] in
+                Task { await self?.startRecording(event: event) }
             }
         }
+    }
+
+    /// The folder a new recording would be filed in: the one that's open.
+    var scopeFolderName: String? {
+        if case .folder(let id) = scope { return folder(id: id)?.name }
+        return nil
     }
 
     private func callEnded(_ call: CallDetector.Call) {
@@ -203,7 +259,7 @@ final class AppModel {
         }
     }
 
-    func startRecording() async {
+    func startRecording(event: CalendarLink.Event? = nil) async {
         guard recording == nil, !isStarting else { return }
         isStarting = true
         defer { isStarting = false }
@@ -213,7 +269,7 @@ final class AppModel {
             if case .folder(let id) = scope { folderID = id }
             let meeting = try store.createMeeting(folderID: folderID)
             let session = RecordingSession(store: store, meeting: meeting)
-            if let event = CalendarLink.shared.currentEvent() { session.apply(event) }
+            if let event = event ?? CalendarLink.shared.currentEvent() { session.apply(event) }
             // Recording during a call: it can stop by itself when the call ends.
             session.call = calls.current
             CallPrompt.hide()

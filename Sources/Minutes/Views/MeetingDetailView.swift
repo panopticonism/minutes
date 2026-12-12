@@ -590,7 +590,7 @@ struct TurnView: View {
             Button("New Speaker") { editing.setVoice(turn, editing.newVoiceKey) }
         }
         Divider()
-        Button("Rename “\(name)”…") {
+        Button("Rename “\(name)”") {
             newName = editing.names(voice) == Voices.defaultName(voice) ? "" : editing.names(voice)
             renaming = voice
         }

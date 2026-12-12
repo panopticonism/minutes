@@ -46,12 +46,14 @@ final class CalendarLink {
         return best.map(Self.event)
     }
 
-    /// The next meeting starting within `window`, for "Record “…”" in the menu bar.
+    /// The next meeting, for the menu bar: starting within `window`, or started up to 5 minutes ago.
     func nextEvent(within window: TimeInterval = 15 * 60, now: Date = Date()) -> Event? {
         guard isEnabled, hasAccess else { return nil }
-        let predicate = store.predicateForEvents(withStart: now, end: now.addingTimeInterval(window), calendars: nil)
+        let predicate = store.predicateForEvents(withStart: now.addingTimeInterval(-5 * 60),
+                                                 end: now.addingTimeInterval(window), calendars: nil)
         return store.events(matching: predicate)
-            .filter { !$0.isAllDay && $0.status != .canceled && $0.startDate >= now }
+            .filter { !$0.isAllDay && $0.status != .canceled && $0.availability != .free
+                && $0.startDate >= now.addingTimeInterval(-5 * 60) && $0.startDate <= now.addingTimeInterval(window) }
             .min { $0.startDate < $1.startDate }
             .map(Self.event)
     }
@@ -66,5 +68,41 @@ final class CalendarLink {
         let title = (e.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return Event(id: e.calendarItemIdentifier, title: title.isEmpty ? "Meeting" : title,
                      start: e.startDate, end: e.endDate, attendees: Array(NSOrderedSet(array: names)) as? [String] ?? names)
+    }
+}
+
+extension CalendarLink.Event {
+    /// "in 10 min", "in 1 min", "now"
+    func when(from now: Date = Date()) -> String {
+        let minutes = Int((start.timeIntervalSince(now) / 60).rounded(.up))
+        return minutes <= 0 ? "now" : "in \(minutes) min"
+    }
+
+    /// "10m", "now": for the menu bar, where room is short.
+    func shortWhen(from now: Date = Date()) -> String {
+        let minutes = Int((start.timeIntervalSince(now) / 60).rounded(.up))
+        return minutes <= 0 ? "now" : "\(minutes)m"
+    }
+
+    /// "10:30–11:00"
+    var timeRange: String {
+        start.formatted(date: .omitted, time: .shortened) + "–" + end.formatted(date: .omitted, time: .shortened)
+    }
+
+    /// "with Dana, Lars +1"
+    var withLine: String? {
+        guard !attendees.isEmpty else { return nil }
+        let shown = attendees.prefix(2).map { $0.split(separator: " ").first.map(String.init) ?? $0 }
+        return "with " + shown.joined(separator: ", ") + (attendees.count > 2 ? " +\(attendees.count - 2)" : "")
+    }
+
+    /// "10:30–11:00 · with Dana, Lars +1"
+    var detailLine: String { [timeRange, withLine].compactMap { $0 }.joined(separator: " · ") }
+
+    /// Made-up meeting for `--preview-upcoming`, to see the menu bar and call card without a calendar.
+    static func sample(startingIn minutes: Double) -> Self {
+        let start = Date().addingTimeInterval(minutes * 60)
+        return .init(id: "sample", title: "Weekly sync with Acme (sample)", start: start,
+                     end: start.addingTimeInterval(30 * 60), attendees: ["Dana Holm", "Lars Berg", "Priya Shah"])
     }
 }

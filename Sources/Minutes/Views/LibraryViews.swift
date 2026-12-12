@@ -77,7 +77,7 @@ struct FoldersColumn: View {
                                 .disabled(f.hiddenFromClaude)
                                 Divider()
                             }
-                            Button("Rename…") { naming = FolderNaming(folderID: f.id, name: f.name) }
+                            Button("Rename") { naming = FolderNaming(folderID: f.id, name: f.name) }
                             Toggle("Hide from AI", isOn: Binding(get: { f.hiddenFromClaude },
                                                                      set: { model.setFolderHidden(f.id, $0) }))
                             Divider()

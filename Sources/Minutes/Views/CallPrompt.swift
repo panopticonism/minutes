@@ -1,23 +1,28 @@
 import AppKit
 import SwiftUI
 
-/// The small "Record this call?" card in the top-right corner when a call starts. A floating panel that
-/// shows over full-screen calls and on every desktop, doesn't take focus from the call, and goes away by
-/// itself after a while or when the call ends.
+/// "Record this call?" when a call starts: a small Minutes card in the top-right corner of the screen.
+///
+/// A floating, non-activating panel: it shows over full-screen calls and on every desktop without taking
+/// focus from the call. It's left out of screen sharing and screen recordings, so the others on the call
+/// never see it. It stays until you answer, the call ends, or five minutes pass.
 @MainActor
 enum CallPrompt {
     private static var panel: NSPanel?
     private static var timeout: Task<Void, Never>?
+    private static let width: CGFloat = 320
+    private static let margin: CGFloat = 12
 
-    static func show(appName: String, eventTitle: String?, record: @escaping () -> Void) {
+    static func show(call: CallDetector.Call, event: CalendarLink.Event?, folder: String?, preview: Bool = false,
+                     record: @escaping () -> Void) {
         hide()
-        let view = CallPromptView(appName: appName, eventTitle: eventTitle,
-                                  record: { hide(); record() }, dismiss: { hide() })
+        let view = CallCard(appName: call.appName, event: event,
+                            record: { hide(); record() }, dismiss: { hide() })
+            .frame(width: width)
             .modifier(AppearanceModifier())
-            .tint(Palette.accent)
         let host = NSHostingView(rootView: view)
-        let size = host.fittingSize
-        let p = NSPanel(contentRect: NSRect(origin: .zero, size: size),
+        host.frame.size = NSSize(width: width, height: host.fittingSize.height)
+        let p = NSPanel(contentRect: NSRect(origin: .zero, size: host.frame.size),
                         styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
         p.isFloatingPanel = true
         p.level = .floating
@@ -26,15 +31,26 @@ enum CallPrompt {
         p.backgroundColor = .clear
         p.isOpaque = false
         p.hasShadow = true
+        // Never in a screen share or recording (`--preview-call` keeps it capturable, to check its look).
+        p.sharingType = preview ? .readOnly : .none
         p.contentView = host
-        if let screen = NSScreen.main {
-            let f = screen.visibleFrame
-            p.setFrameOrigin(NSPoint(x: f.maxX - size.width - 16, y: f.maxY - size.height - 12))
-        }
+        // The screen with the menu bar; the card's right edge sits a margin inside it.
+        guard let screen = NSScreen.screens.first else { return }
+        let f = screen.visibleFrame
+        let size = p.frame.size
+        let origin = NSPoint(x: f.maxX - size.width - margin, y: f.maxY - size.height - margin)
+        p.setFrameOrigin(NSPoint(x: origin.x, y: origin.y + 8))
+        p.alphaValue = 0
         p.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.2
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            p.animator().setFrameOrigin(origin)
+            p.animator().alphaValue = 1
+        }
         panel = p
         timeout = Task {
-            try? await Task.sleep(for: .seconds(60))
+            try? await Task.sleep(for: .seconds(preview ? 3600 : 300))
             if !Task.isCancelled { hide() }
         }
     }
@@ -47,43 +63,65 @@ enum CallPrompt {
     }
 }
 
-private struct CallPromptView: View {
+/// The envelope lining (cobalt), the app's icon, and the red stamp for Record: the same parts as the main window.
+private struct CallCard: View {
     let appName: String
-    let eventTitle: String?
+    let event: CalendarLink.Event?
     let record: () -> Void
     let dismiss: () -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            ZStack {
-                Circle().fill(Palette.vermilion.opacity(0.16)).frame(width: 30, height: 30)
-                Circle().fill(Palette.vermilion).frame(width: 10, height: 10)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(eventTitle.map { "Record “\($0)”?" } ?? "Record this call?")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(Palette.ink)
-                    .lineLimit(2)
-                Text("\(appName) is using your microphone. Minutes transcribes on this Mac.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Palette.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 36, height: 36)
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(event.map { "Record “\($0.title)”?" } ?? "Record this call?")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Palette.onCobalt)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(event.map { "\(appName) · \($0.timeRange)" } ?? "\(appName) is using your microphone")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.onCobaltSecondary)
+                        .lineLimit(1)
+                }
                 HStack(spacing: 8) {
                     Button(action: record) {
-                        Label("Record", systemImage: "record.circle")
+                        HStack(spacing: 6) {
+                            Circle().fill(Color.white).frame(width: 7, height: 7)
+                            Text("Record")
+                        }
                     }
-                    .buttonStyle(HeaderButtonStyle(prominent: true))
+                    .buttonStyle(CardButtonStyle(fill: Color(hex: 0xD93A1F)))
+                    .keyboardShortcut(.defaultAction)
                     Button("Not Now", action: dismiss)
-                        .buttonStyle(HeaderButtonStyle())
+                        .buttonStyle(CardButtonStyle(fill: Color.white.opacity(0.14)))
                 }
-                .padding(.top, 6)
             }
+            Spacer(minLength: 0)
         }
         .padding(14)
-        .frame(width: 320, alignment: .leading)
-        .background(Palette.paper, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.rule))
+        .background(Palette.cobalt, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.12)))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Minutes: record this call?")
+    }
+}
+
+private struct CardButtonStyle: ButtonStyle {
+    let fill: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11)
+            .frame(minHeight: 26)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(fill).opacity(configuration.isPressed ? 0.8 : 1))
+            .contentShape(Rectangle())
     }
 }

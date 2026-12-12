@@ -25,9 +25,23 @@ struct GeneralSettings: View {
             }
             Text("Minutes is designed dark first. The sidebar stays cobalt in every appearance.")
                 .font(.caption).foregroundStyle(.secondary)
+            Section {
+                Toggle("Open Minutes at login", isOn: Binding(
+                    get: { loginItem },
+                    set: { on in
+                        loginError = LoginItem.set(on)
+                        loginItem = LoginItem.isEnabled
+                    }))
+                Text(loginError ?? "Minutes starts in the menu bar, ready for your next meeting. Closing the window always leaves it there; choose Quit Minutes from its menu to stop it.")
+                    .font(.caption).foregroundStyle(loginError == nil ? .secondary : Color.red)
+            }
         }
         .formStyle(.grouped)
+        .onAppear { loginItem = LoginItem.isEnabled }
     }
+
+    @State private var loginItem = false
+    @State private var loginError: String?
 }
 
 struct RecordingSettings: View {

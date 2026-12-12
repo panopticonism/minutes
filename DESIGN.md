@@ -56,7 +56,7 @@ Three columns, like Notes and Voice Memos: folders on the tinted shell (All Meet
 
 ## Writing
 
-An ellipsis (…) only where it means something: a command that asks for more input before it acts (*Rename…*), work in progress (*Saving…*, *Finding speakers…*), and macOS's own *Settings…*. Not on commands that act at once or only confirm (*Move to Trash*, *Delete Folder*, *Ask About This Folder*), and not in placeholders.
+No ellipsis (…) on any button or menu item, including *Settings* and *Rename*. It appears only in text that says work is in progress (*Saving…*, *Finding speakers…*) and where long text is cut short.
 
 ## Icon
 
