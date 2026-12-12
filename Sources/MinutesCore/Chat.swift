@@ -119,7 +119,9 @@ public enum ChatPrompt {
     get_meeting, read_folder). Always look meetings up with the tools rather than guessing. In transcripts \
     "Me" is the user and "Them" is everyone else on the call. When a question names a folder, use read_folder \
     or search_meetings with that folder. Name the meetings you used (title and date) and quote the transcript \
-    with timestamps when it helps. Keep answers short and in plain markdown. Only save a summary or title \
+    with timestamps when it helps. When you point at a moment in a transcript, make its timestamp a \
+    link: [12:04](minutes://meeting/<meeting id>?t=12:04), using the meeting's id from get_meeting or \
+    read_folder; the user can click it to jump there and play it. Keep answers short and in plain markdown. Only save a summary or title \
     when the user asks you to. If a meeting can't be found it may be hidden from AI; say so rather than invent it.
     """
 
@@ -177,5 +179,79 @@ public enum ChatPrompt {
         case "set_meeting_title": return "Renamed a meeting"
         default: return "Used \(base)"
         }
+    }
+}
+
+// MARK: - Saved prompts
+
+/// A question the user asks often, picked with "/" in the question box.
+public struct SavedPrompt: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var title: String
+    public var text: String
+
+    public init(id: String = UUID().uuidString, title: String, text: String) {
+        self.id = id
+        self.title = title
+        self.text = text
+    }
+
+    public static let builtIn: [SavedPrompt] = [
+        SavedPrompt(id: "builtin-actions", title: "Action items",
+                    text: "List the action items, with who owns each and any due date. Cite where each was agreed."),
+        SavedPrompt(id: "builtin-decisions", title: "Decisions",
+                    text: "What was decided? One line per decision, with a citation to where it was agreed."),
+        SavedPrompt(id: "builtin-open", title: "Open questions",
+                    text: "Which questions were raised but not answered? Cite where each came up."),
+        SavedPrompt(id: "builtin-followup", title: "Follow-up email",
+                    text: "Draft a short follow-up email to the other attendees: thanks, decisions, action items with owners, next steps. Plain text, ready to paste."),
+        SavedPrompt(id: "builtin-brief", title: "Brief for someone who missed it",
+                    text: "Write a five-bullet brief for someone who missed this: what it was about, what was decided, what they need to know or do."),
+        SavedPrompt(id: "builtin-summary", title: "Summarize and save",
+                    text: "Summarize this meeting: decisions, action items with owners, and open questions. Save the summary to Minutes."),
+    ]
+
+    /// Prompts whose title or text matches what's typed after "/", best first.
+    public static func matching(_ query: String, in prompts: [SavedPrompt]) -> [SavedPrompt] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return prompts }
+        let byTitle = prompts.filter { $0.title.localizedStandardContains(q) }
+        let byText = prompts.filter { !byTitle.contains($0) && $0.text.localizedStandardContains(q) }
+        return byTitle.sorted { a, b in
+            a.title.lowercased().hasPrefix(q.lowercased()) && !b.title.lowercased().hasPrefix(q.lowercased())
+        } + byText
+    }
+}
+
+// MARK: - Citations
+
+/// Links in answers that point at a moment in a meeting: `minutes://meeting/<id>?t=12:04`.
+public enum Citation {
+    public static let scheme = "minutes"
+
+    public static func url(meetingID: String, time: TimeInterval) -> URL? {
+        var c = URLComponents()
+        c.scheme = scheme
+        c.host = "meeting"
+        c.path = "/" + meetingID
+        c.queryItems = [URLQueryItem(name: "t", value: TranscriptFormatter.timestamp(time))]
+        return c.url
+    }
+
+    /// The meeting and time a citation link points at; nil for anything else.
+    public static func parse(_ url: URL) -> (meetingID: String, time: TimeInterval)? {
+        guard url.scheme == scheme, url.host == "meeting",
+              let c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let id = c.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !id.isEmpty, id.count <= 128, id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else { return nil }
+        let t = c.queryItems?.first(where: { $0.name == "t" })?.value ?? "0"
+        return (id, time(t) ?? 0)
+    }
+
+    /// "12:04", "1:02:03" or plain seconds ("724").
+    static func time(_ s: String) -> TimeInterval? {
+        let parts = s.split(separator: ":").map { Double($0) }
+        guard !parts.isEmpty, parts.count <= 3, parts.allSatisfy({ $0 != nil && $0! >= 0 }) else { return nil }
+        return parts.reduce(0) { $0 * 60 + $1! }
     }
 }

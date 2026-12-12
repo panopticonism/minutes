@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
 
 let v5: [SwiftSetting] = [.swiftLanguageMode(.v5)]
@@ -10,11 +10,16 @@ let package = Package(
         .executable(name: "Minutes", targets: ["Minutes"]),
         .executable(name: "minutes-mcp", targets: ["minutes-mcp"]),
     ],
+    dependencies: [
+        // On-device speaker separation (CoreML). Its models are bundled at build time; the app never downloads them.
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.6", traits: ["Diarizer"]),
+    ],
     targets: [
         // Storage, transcript formatting and the MCP request handling. No networking.
         .target(name: "MinutesCore", swiftSettings: v5),
         // The macOS app: recording, on-device transcription, meeting library.
-        .executableTarget(name: "Minutes", dependencies: ["MinutesCore"], swiftSettings: v5),
+        .executableTarget(name: "Minutes", dependencies: ["MinutesCore", .product(name: "FluidAudio", package: "FluidAudio")],
+                          swiftSettings: v5),
         // stdio MCP server Claude Desktop / Claude Code launch locally.
         .executableTarget(name: "minutes-mcp", dependencies: ["MinutesCore"], swiftSettings: v5),
         .testTarget(name: "MinutesCoreTests", dependencies: ["MinutesCore"], swiftSettings: v5),

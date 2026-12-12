@@ -248,6 +248,8 @@ public final class MeetingStore: @unchecked Sendable {
         public enum Place: String, Sendable { case title, summary, notes, transcript }
         public var place: Place
         public var speaker: Speaker?
+        /// The name of who said it, for transcript hits.
+        public var who: String?
         public var time: TimeInterval?
         public var snippet: String
     }
@@ -278,7 +280,7 @@ public final class MeetingStore: @unchecked Sendable {
                 hits.append(Hit(place: .notes, snippet: String(line)))
             }
             for seg in transcript(id: m.id) where matches(seg.text) {
-                hits.append(Hit(place: .transcript, speaker: seg.speaker, time: seg.start, snippet: seg.text))
+                hits.append(Hit(place: .transcript, speaker: seg.speaker, who: m.speakerName(seg.voiceKey), time: seg.start, snippet: seg.text))
             }
             if !hits.isEmpty { results.append(SearchResult(meeting: m, hits: Array(hits.prefix(maxHitsPerMeeting)))) }
         }

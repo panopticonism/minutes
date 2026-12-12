@@ -22,6 +22,7 @@ struct MeetingDetailView: View {
     @State private var notesSave: Task<Void, Never>?
     @State private var notesSaved = true
     @State private var player: MeetingPlayer?
+    @State private var jump: TranscriptJump?
 
     private var meeting: Meeting? { model.meeting(id: meetingID) }
 
@@ -47,10 +48,12 @@ struct MeetingDetailView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .onChange(of: notes) { saveNotesSoon() }
             case .transcript:
-                TranscriptList(segments: segments, live: [:], onSeek: player.map { p in { t in p.seek(to: t); p.play() } })
+                TranscriptList(segments: segments, live: [:], onSeek: player.map { p in { t in p.seek(to: t); p.play() } },
+                               editing: transcriptEditing, jump: jump)
             }
         }
-        .task { load() }
+        .task { load(); takeCitation() }
+        .onChange(of: model.pendingCitation?.time) { takeCitation() }
         .onChange(of: model.revision) { reloadExternal() }
         .onDisappear { flushNotes(); player?.stop() }
         .confirmationDialog("Move “\(title)” to the Trash?", isPresented: $confirmTrash) {
@@ -82,6 +85,18 @@ struct MeetingDetailView: View {
                     .help("Move to another folder")
                     Text("·")
                     Text(TranscriptFormatter.dateLine(meeting)).truncationMode(.middle)
+                }
+                if model.findingSpeakers.contains(meetingID) {
+                    Text("·")
+                    HStack(spacing: 4) {
+                        ProgressView().controlSize(.mini)
+                        Text("Finding speakers…")
+                    }
+                }
+                if let meeting, !meeting.attendees.isEmpty {
+                    Text("·")
+                    Text(Self.withLine(meeting.attendees))
+                        .help("Invited: " + meeting.attendees.joined(separator: ", "))
                 }
                 Text("·")
                 Text("\(TranscriptFormatter.wordCount(segments)) words").monospacedDigit()
@@ -147,6 +162,11 @@ struct MeetingDetailView: View {
             Menu {
                 Menu("Move to Folder") { FolderMenuItems(meetingIDs: [meetingID]) }
                 Button("Show in Finder") { model.revealInFinder(meetingID) }
+                Button("Find Speakers") { model.findSpeakers(meetingID) }
+                    .disabled(!SpeakerSeparation.isAvailable || model.findingSpeakers.contains(meetingID) || !hasTheirAudio)
+                    .help("Tell apart the people on the other side, on this Mac, from the saved audio")
+                Button("Fix Words in Transcript") { fixWords() }
+                    .help("Apply the Words and names list in Settings → Recording to this transcript")
                 Divider()
                 Button("Move to Trash", role: .destructive) { confirmTrash = true }
                     .disabled(model.recording?.meeting.id == meetingID)
@@ -174,6 +194,15 @@ struct MeetingDetailView: View {
         summary = model.store.summary(id: meetingID)
         player = MeetingPlayer(store: model.store, meetingID: meetingID)
         tab = summary != nil ? .summary : (segments.isEmpty && !notes.isEmpty ? .notes : .transcript)
+    }
+
+    /// A citation in Ask pointed here: show that moment in the transcript and play it.
+    private func takeCitation() {
+        guard loaded, let c = model.pendingCitation, c.meetingID == meetingID else { return }
+        model.pendingCitation = nil
+        tab = .transcript
+        jump = TranscriptJump(time: c.time)
+        if let player { player.seek(to: c.time); player.play() }
     }
 
     /// Something changed on disk (usually Claude via MCP): refresh what Claude may write, keep local edits.
@@ -207,6 +236,78 @@ struct MeetingDetailView: View {
 
     private var notesStatus: String {
         notes.isEmpty ? "Saved as you type" : (notesSaved ? "Saved" : "Saving…")
+    }
+
+    private var hasTheirAudio: Bool {
+        (try? model.store.audioURL(for: meetingID, speaker: .them)).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+    }
+
+    /// "With Dana, Lars +2"
+    static func withLine(_ people: [String]) -> String {
+        let shown = people.prefix(2).map { $0.split(separator: " ").first.map(String.init) ?? $0 }
+        return "With " + shown.joined(separator: ", ") + (people.count > 2 ? " +\(people.count - 2)" : "")
+    }
+
+    private var transcriptEditing: TranscriptEditing {
+        TranscriptEditing(
+            names: { [meeting] key in meeting?.speakerName(key) ?? Voices.defaultName(key) },
+            voices: Voices.sorted(segments.map(\.voiceKey) + ["me", "them"]),
+            setText: { turn, text in editTurn(turn, text) },
+            setVoice: { turn, key in setVoice(turn, key) },
+            rename: { key, name in renameVoice(key, name) })
+    }
+
+    /// The turn's words go into its first segment, which takes the turn's whole time span; empty text removes it.
+    private func editTurn(_ turn: Turn, _ text: String) {
+        let ids = Set(turn.segmentIDs)
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = segments.firstIndex(where: { ids.contains($0.id) }) else { return }
+        if t.isEmpty {
+            segments.removeAll { ids.contains($0.id) }
+        } else {
+            let end = segments.filter { ids.contains($0.id) }.map(\.end).max() ?? segments[first].end
+            segments[first].text = t
+            segments[first].end = end
+            let keep = segments[first].id
+            segments.removeAll { ids.contains($0.id) && $0.id != keep }
+        }
+        saveTranscript()
+    }
+
+    private func setVoice(_ turn: Turn, _ key: String) {
+        let ids = Set(turn.segmentIDs)
+        for i in segments.indices where ids.contains(segments[i].id) {
+            segments[i].speaker = Voices.speaker(of: key)
+            segments[i].voice = key == "me" || key == "them" ? nil : key
+        }
+        saveTranscript()
+    }
+
+    private func renameVoice(_ key: String, _ name: String) {
+        guard var m = meeting else { return }
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        m.speakerNames[key] = n.isEmpty ? nil : n
+        model.update(m)
+    }
+
+    /// Runs the vocabulary over the saved transcript (for lists made after the meeting).
+    private func fixWords() {
+        let vocabulary = RecordingPrefs.current().vocabulary.adding(meeting?.attendees ?? [])
+        guard !vocabulary.isEmpty else {
+            model.errorMessage = "Add words and names in Settings → Recording first."
+            return
+        }
+        var changed = 0
+        for i in segments.indices {
+            let fixed = vocabulary.correct(segments[i].text, isWord: SpellCheck.isWord)
+            if fixed != segments[i].text { segments[i].text = fixed; changed += 1 }
+        }
+        if changed > 0 { saveTranscript() }
+        model.errorMessage = changed == 0 ? "No words needed fixing." : "Fixed words in \(changed) \(changed == 1 ? "line" : "lines")."
+    }
+
+    private func saveTranscript() {
+        do { try model.store.saveTranscript(segments, id: meetingID) } catch { model.errorMessage = error.localizedDescription }
     }
 
     private func saveNotesSoon() {
@@ -278,16 +379,41 @@ struct SummaryTab: View {
 }
 
 /// Live and finished transcripts: a gutter with time and speaker, then the words at reading measure.
+/// What a saved transcript lets you change: a turn's words and speaker, and a speaker's name.
+struct TranscriptEditing {
+    var names: (String) -> String
+    /// Voice keys to offer, in order: me, them, them-2…
+    var voices: [String]
+    var setText: (Turn, String) -> Void
+    var setVoice: (Turn, String) -> Void
+    var rename: (String, String) -> Void
+
+    var newVoiceKey: String {
+        let n = voices.compactMap { $0.hasPrefix("them-") ? Int($0.dropFirst(5)) : nil }.max() ?? 1
+        return "them-\(n + 1)"
+    }
+}
+
+/// Asks the transcript to scroll to and mark the turn at a time (from a citation in Ask).
+struct TranscriptJump: Equatable {
+    var time: TimeInterval
+    var token = UUID()
+}
+
 struct TranscriptList: View {
     let segments: [Segment]
     let live: [Speaker: String]
     var emptyMessage = "Words appear here as they're recognized."
     /// When the meeting has audio: clicking a turn's time plays from there.
     var onSeek: ((TimeInterval) -> Void)?
+    var editing: TranscriptEditing?
+    var jump: TranscriptJump?
+    @State private var marked: UUID?
 
     var body: some View {
         let turns = TranscriptFormatter.turns(segments)
         let liveLines = Speaker.allCases.compactMap { s in live[s].flatMap { $0.isEmpty ? nil : (s, $0) } }
+        let name = editing?.names ?? Voices.defaultName
         if turns.isEmpty && liveLines.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("No speech yet")
@@ -304,8 +430,12 @@ struct TranscriptList: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        ForEach(turns) { TurnView(speaker: $0.speaker, time: $0.start, text: $0.text, isLive: false, onSeek: onSeek) }
-                        ForEach(liveLines, id: \.0) { TurnView(speaker: $0.0, time: nil, text: $0.1, isLive: true) }
+                        ForEach(turns) { t in
+                            TurnView(voice: t.voice, name: name(t.voice), time: t.start, text: t.text, isLive: false,
+                                     marked: marked == t.id, onSeek: onSeek, editing: editing, turn: t)
+                                .id(t.id)
+                        }
+                        ForEach(liveLines, id: \.0) { TurnView(voice: $0.0.rawValue, name: $0.0.label, time: nil, text: $0.1, isLive: true) }
                         Color.clear.frame(height: 1).id("end")
                     }
                     .textSelection(.enabled)
@@ -314,26 +444,60 @@ struct TranscriptList: View {
                     .frame(maxWidth: 760, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .onChange(of: segments.count) { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) } }
+                .onChange(of: segments.count) {
+                    guard editing == nil else { return } // only follow along while recording
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
+                }
                 .onChange(of: liveLines.map(\.1)) { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: jump) { go(to: jump, in: turns, proxy) }
+                .onAppear { go(to: jump, in: turns, proxy) }
             }
+        }
+    }
+
+    private func go(to jump: TranscriptJump?, in turns: [Turn], _ proxy: ScrollViewProxy) {
+        guard let jump, let t = turns.last(where: { $0.start <= jump.time + 0.5 }) ?? turns.first else { return }
+        DispatchQueue.main.async {
+            withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(t.id, anchor: .center) }
+            marked = t.id
         }
     }
 }
 
 /// One speaker turn: speaker and time on a line of their own, the words below, everything on one left edge
-/// with the meeting title. Clicking the time plays from there when the meeting has audio.
+/// with the meeting title. Clicking the time plays from there when the meeting has audio. In a saved
+/// meeting the speaker label is a menu (move the turn to another voice, rename a voice) and the words
+/// can be edited.
 struct TurnView: View {
-    let speaker: Speaker
+    let voice: String
+    let name: String
     let time: TimeInterval?
     let text: String
     let isLive: Bool
+    var marked = false
     var onSeek: ((TimeInterval) -> Void)?
+    var editing: TranscriptEditing?
+    var turn: Turn?
+
+    @State private var draft: String?
+    @State private var hovering = false
+    @State private var renaming: String?
+    @State private var newName = ""
+    @FocusState private var fieldFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                SpeakerLabel(speaker: speaker)
+                if let editing, let turn {
+                    Menu { speakerMenu(editing, turn) } label: { SpeakerLabel(voice: voice, name: name) }
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help("Change who said this, or rename “\(name)”")
+                } else {
+                    SpeakerLabel(voice: voice, name: name)
+                }
                 if let time, let onSeek {
                     Button { onSeek(time) } label: {
                         Label(TranscriptFormatter.timestamp(time), systemImage: "play.fill")
@@ -347,15 +511,99 @@ struct TurnView: View {
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(Palette.inkTertiary)
                 }
+                if editing != nil, draft == nil {
+                    Button { startEditing() } label: { Image(systemName: "pencil") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Palette.inkTertiary)
+                        .opacity(hovering ? 1 : 0)
+                        .help("Edit these words")
+                        .accessibilityLabel("Edit")
+                }
             }
-            Text(text)
-                .font(.system(size: 14))
-                .lineSpacing(3)
-                .foregroundStyle(isLive ? Palette.inkTertiary : Palette.ink)
+            if draft != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("", text: Binding(get: { draft ?? "" }, set: { draft = $0 }), axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 14))
+                        .lineSpacing(3)
+                        .focused($fieldFocused)
+                        .onSubmit { save() }
+                        .onExitCommand { draft = nil }
+                        .padding(8)
+                        .background(Palette.paperRaised, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.accent.opacity(0.7), lineWidth: 1.5))
+                    HStack(spacing: 8) {
+                        Button("Save") { save() }.buttonStyle(HeaderButtonStyle(prominent: true))
+                        Button("Cancel") { draft = nil }.buttonStyle(HeaderButtonStyle())
+                        Text("Return saves · Esc cancels · empty removes the line")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.inkTertiary)
+                    }
+                }
                 .frame(maxWidth: 680, alignment: .leading)
+            } else {
+                Text(text)
+                    .font(.system(size: 14))
+                    .lineSpacing(3)
+                    .foregroundStyle(isLive ? Palette.inkTertiary : Palette.ink)
+                    .frame(maxWidth: 680, alignment: .leading)
+            }
         }
+        .padding(.vertical, marked ? 6 : 0)
+        .padding(.horizontal, marked ? 8 : 0)
+        .background(marked ? Palette.accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, marked ? -8 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onHover { hovering = $0 }
+        .contextMenu {
+            if let editing, let turn {
+                Button("Edit Words") { startEditing() }
+                Menu("Speaker") { speakerMenu(editing, turn) }
+            }
+        }
         .accessibilityElement(children: .combine)
+        .accessibilityActions {
+            if editing != nil { Button("Edit") { startEditing() } }
+        }
+        .alert("Rename speaker", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $newName)
+            Button("Rename") {
+                if let key = renaming { editing?.rename(key, newName) }
+                renaming = nil
+            }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        } message: {
+            Text("Changes the name everywhere in this meeting. Leave it empty to go back to “\(renaming.map(Voices.defaultName) ?? "")”.")
+        }
+    }
+
+    @ViewBuilder
+    private func speakerMenu(_ editing: TranscriptEditing, _ turn: Turn) -> some View {
+        Section("Said by") {
+            ForEach(editing.voices, id: \.self) { key in
+                Button {
+                    editing.setVoice(turn, key)
+                } label: {
+                    if key == voice { Label(editing.names(key), systemImage: "checkmark") } else { Text(editing.names(key)) }
+                }
+            }
+            Button("New Speaker") { editing.setVoice(turn, editing.newVoiceKey) }
+        }
+        Divider()
+        Button("Rename “\(name)”…") {
+            newName = editing.names(voice) == Voices.defaultName(voice) ? "" : editing.names(voice)
+            renaming = voice
+        }
+    }
+
+    private func startEditing() {
+        draft = text
+        DispatchQueue.main.async { fieldFocused = true }
+    }
+
+    private func save() {
+        if let turn, let draft, draft != text { editing?.setText(turn, draft) }
+        draft = nil
     }
 }
 

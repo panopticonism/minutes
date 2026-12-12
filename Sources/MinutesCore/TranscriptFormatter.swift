@@ -6,6 +6,10 @@ public struct Turn: Hashable, Sendable, Identifiable {
     public var speaker: Speaker
     public var start: TimeInterval
     public var text: String
+    /// "me", "them", "them-2"…
+    public var voice: String = "them"
+    /// The segments this turn was made from, in order.
+    public var segmentIDs: [UUID] = []
 }
 
 public enum TranscriptFormatter {
@@ -28,19 +32,23 @@ public enum TranscriptFormatter {
         var turns: [Turn] = []
         var lastEnd: TimeInterval = -.infinity
         for seg in segments.sorted(by: { $0.start < $1.start }) {
-            if var last = turns.last, last.speaker == seg.speaker, seg.start - lastEnd <= maxGap {
+            if var last = turns.last, last.voice == seg.voiceKey, seg.start - lastEnd <= maxGap {
                 last.text += " " + seg.text
+                last.segmentIDs.append(seg.id)
                 turns[turns.count - 1] = last
             } else {
-                turns.append(Turn(id: seg.id, speaker: seg.speaker, start: seg.start, text: seg.text))
+                turns.append(Turn(id: seg.id, speaker: seg.speaker, start: seg.start, text: seg.text,
+                                  voice: seg.voiceKey, segmentIDs: [seg.id]))
             }
             lastEnd = max(lastEnd, seg.end)
         }
         return turns
     }
 
-    public static func transcriptText(_ segments: [Segment]) -> String {
-        turns(segments).map { "[\(timestamp($0.start))] \($0.speaker.label): \($0.text)" }.joined(separator: "\n")
+    /// `names` maps voice keys to names (a meeting's `speakerName`); without it, "Me" / "Them" / "Speaker 2".
+    public static func transcriptText(_ segments: [Segment], names: ((String) -> String)? = nil) -> String {
+        let name = names ?? Voices.defaultName
+        return turns(segments).map { "[\(timestamp($0.start))] \(name($0.voice)): \($0.text)" }.joined(separator: "\n")
     }
 
     public static func wordCount(_ segments: [Segment]) -> Int {
@@ -67,7 +75,12 @@ public enum TranscriptFormatter {
         out += "- id: `\(meeting.id)`\n- when: \(dateLine(meeting))\n"
         out += "- folder: \(folder ?? "Unfiled")\n"
         if meeting.endedAt == nil { out += "- status: still recording\n" }
-        out += "- speakers: \"Me\" is the user (microphone); \"Them\" is everyone else (computer audio)\n"
+        let voices = Voices.sorted(segments.map(\.voiceKey) + ["me", "them"])
+        out += "- speakers: " + voices.map { k -> String in
+            let who = k == "me" ? "the user (microphone)" : (k == "them" ? "the other side (computer audio)" : "another voice on the other side")
+            return "\"\(meeting.speakerName(k))\" is \(who)"
+        }.joined(separator: "; ") + "\n"
+        if !meeting.attendees.isEmpty { out += "- invited: \(meeting.attendees.joined(separator: ", "))\n" }
         if sections.contains(.summary) {
             out += "\n\(h)# Summary\n\n" + (summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "_No summary saved yet._") + "\n"
         }
@@ -76,7 +89,7 @@ public enum TranscriptFormatter {
             out += "\n\(h)# User's notes\n\n" + (n.isEmpty ? "_None._" : n) + "\n"
         }
         if sections.contains(.transcript) {
-            out += "\n\(h)# Transcript\n\n" + (segments.isEmpty ? "_Empty._" : transcriptText(segments)) + "\n"
+            out += "\n\(h)# Transcript\n\n" + (segments.isEmpty ? "_Empty._" : transcriptText(segments, names: meeting.speakerName)) + "\n"
         }
         return out
     }

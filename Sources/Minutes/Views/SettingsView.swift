@@ -34,6 +34,8 @@ struct RecordingSettings: View {
     @AppStorage(Prefs.localeID) private var localeID = ""
     @AppStorage(Prefs.echoCancellation) private var echoCancellation = false
     @AppStorage(Prefs.keepAudio) private var keepAudio = true
+    @AppStorage(Prefs.vocabulary) private var vocabulary = ""
+    @AppStorage(Prefs.separateSpeakers) private var separateSpeakers = true
     @State private var locales: [Locale] = []
 
     var body: some View {
@@ -48,6 +50,23 @@ struct RecordingSettings: View {
             Toggle("Keep audio recordings", isOn: $keepAudio)
             Text("On (default): saved as me.m4a and them.m4a in the meeting's folder, owner-only, and playable from the meeting. Off: audio is only used for live transcription and never written to disk.")
                 .font(.caption).foregroundStyle(.secondary)
+            Toggle("Tell apart people on the other side", isOn: $separateSpeakers)
+                .disabled(!keepAudio || !SpeakerSeparation.isAvailable)
+            Text(!SpeakerSeparation.isAvailable
+                 ? "This copy of Minutes was built without the speaker models."
+                 : "After a meeting, Minutes listens to the saved audio of the other side on this Mac and labels who said what: Them, Speaker 2, Speaker 3… Rename them from the transcript. Needs Keep audio recordings.")
+                .font(.caption).foregroundStyle(.secondary)
+            CallSettings()
+            CalendarSettings()
+            Section("Words and names") {
+                TextEditor(text: $vocabulary)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .frame(minHeight: 90)
+                    .scrollContentBackground(.hidden)
+                    .accessibilityLabel("Words and names")
+                Text("One per line. Minutes fixes close mishearings that aren't real words, like “Kubernet's” → “Kubernetes”. For ones it can't catch, write what it hears and what you mean: `cooper netties -> Kubernetes`. Names of people invited to the meeting in your calendar are added automatically.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .task {
@@ -57,7 +76,9 @@ struct RecordingSettings: View {
     }
 
     private func name(_ l: Locale) -> String {
-        Locale.current.localizedString(forIdentifier: l.identifier) ?? l.identifier
+        // Drop "@rg=…" and other keywords (a region override in System Settings) before naming it.
+        let id = String(l.identifier.split(separator: "@").first ?? Substring(l.identifier))
+        return Locale.current.localizedString(forIdentifier: id) ?? id
     }
 }
 
@@ -75,6 +96,7 @@ struct AISettings: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             EngineSettings()
+            PromptSettings()
             ConnectSettings()
         }
         .formStyle(.grouped)
@@ -112,7 +134,7 @@ private struct EngineSettings: View {
                 TextField("Server", text: $localURL, prompt: Text(ChatPrefs.defaultLocalURL))
                 HStack {
                     Picker("Model", selection: $localModel) {
-                        if localModel.isEmpty { Text("Choose…").tag("") }
+                        if localModel.isEmpty { Text("Choose a model").tag("") }
                         ForEach(Array(Set(localModels + (localModel.isEmpty ? [] : [localModel]))).sorted(), id: \.self) { Text($0).tag($0) }
                     }
                     Button("Refresh") { Task { await refreshModels() } }
@@ -256,6 +278,98 @@ private struct BulletLabelStyle: LabelStyle {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             configuration.icon.font(.system(size: 4)).foregroundStyle(.secondary)
             configuration.title
+        }
+    }
+}
+
+/// Opt-in calendar naming: turning it on is what asks macOS for calendar access.
+private struct CalendarSettings: View {
+    @AppStorage(Prefs.useCalendar) private var useCalendar = false
+    @State private var denied = false
+
+    var body: some View {
+        Section("Calendar") {
+            Toggle("Name meetings from my calendar", isOn: Binding(get: { useCalendar }, set: { on in
+                guard on else { useCalendar = false; return }
+                Task { @MainActor in
+                    let ok = await CalendarLink.shared.requestAccess()
+                    useCalendar = ok
+                    denied = !ok
+                }
+            }))
+            Text(denied
+                 ? "Calendar access is off for Minutes. Turn it on in System Settings → Privacy & Security → Calendars, then try again."
+                 : "When you record during a calendar event, the meeting takes its title, and the invited people are noted and added to Words and names. Read on this Mac; your calendars are never changed.")
+                .font(.caption).foregroundStyle(denied ? Palette.vermilion : .secondary)
+        }
+        .onAppear {
+            if useCalendar && !CalendarLink.shared.hasAccess { useCalendar = false }
+        }
+    }
+}
+
+private struct CallSettings: View {
+    @AppStorage(CallPrefs.modeKey) private var mode = CallPrefs.Mode.ask.rawValue
+    @AppStorage(CallPrefs.stopKey) private var stopWhenCallEnds = true
+
+    var body: some View {
+        Section("Calls") {
+            Picker("When a call starts", selection: $mode) {
+                ForEach(CallPrefs.Mode.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            Toggle("Stop recording when the call ends", isOn: $stopWhenCallEnds)
+                .disabled(mode == CallPrefs.Mode.off.rawValue)
+            Text("Minutes notices a call when Zoom, Teams, Webex, FaceTime, Slack, Discord, Skype or a browser (for Google Meet and others) starts using the microphone. It checks on this Mac only, and records nothing until you or this setting say so.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Saved prompts for Ask: rename, rewrite, remove, add.
+private struct PromptSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let library = model.prompts
+        Section {
+            ForEach(library.prompts) { p in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        TextField("", text: Binding(get: { p.title }, set: { var q = p; q.title = $0; library.update(q) }),
+                                  prompt: Text("Name"))
+                            .labelsHidden()
+                            .multilineTextAlignment(.leading)
+                            .font(.system(size: 13, weight: .medium))
+                            .textFieldStyle(.plain)
+                            .accessibilityLabel("Prompt name")
+                        Button(role: .destructive) { library.delete(p.id) } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless)
+                            .help("Remove this prompt")
+                            .accessibilityLabel("Remove \(p.title)")
+                    }
+                    TextField("", text: Binding(get: { p.text }, set: { var q = p; q.text = $0; library.update(q) }),
+                              prompt: Text("What to ask"), axis: .vertical)
+                        .labelsHidden()
+                        .multilineTextAlignment(.leading)
+                        .accessibilityLabel("Prompt text")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .textFieldStyle(.plain)
+                        .lineLimit(1...5)
+                }
+                .padding(.vertical, 2)
+            }
+            HStack {
+                Button("Add Prompt") { library.add(title: "New prompt", text: "Write the question here.") }
+                Spacer()
+                Button("Restore Built-in Prompts") { library.restoreBuiltIns() }
+                    .disabled(SavedPrompt.builtIn.allSatisfy { b in library.prompts.contains { $0.id == b.id } })
+            }
+        } header: {
+            Text("Saved prompts")
+        } footer: {
+            Text("Type / in Ask's question box to use one, or right-click a question you asked to save it.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

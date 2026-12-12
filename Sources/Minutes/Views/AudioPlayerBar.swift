@@ -11,6 +11,18 @@ final class MeetingPlayer {
     private(set) var isPlaying = false
     private(set) var duration: TimeInterval = 0
     var currentTime: TimeInterval = 0
+    /// Playback speed, kept between meetings.
+    var rate: Float = MeetingPlayer.savedRate {
+        didSet {
+            players.forEach { $0.rate = rate }
+            UserDefaults.standard.set(rate, forKey: "playbackRate")
+        }
+    }
+    static let rates: [Float] = [0.75, 1, 1.25, 1.5, 1.75, 2]
+    private static var savedRate: Float {
+        let r = UserDefaults.standard.float(forKey: "playbackRate")
+        return rates.contains(r) ? r : 1
+    }
     @ObservationIgnored private var timer: Timer?
 
     init?(store: MeetingStore, meetingID: String) {
@@ -20,7 +32,11 @@ final class MeetingPlayer {
             return try? AVAudioPlayer(contentsOf: url)
         }
         guard !players.isEmpty else { return nil }
-        players.forEach { $0.prepareToPlay() }
+        players.forEach {
+            $0.enableRate = true
+            $0.rate = rate
+            $0.prepareToPlay()
+        }
         duration = players.map(\.duration).max() ?? 0
     }
 
@@ -69,6 +85,10 @@ struct AudioPlayerBar: View {
     @Bindable var player: MeetingPlayer
     @State private var scrubbing: TimeInterval?
 
+    static func label(_ rate: Float) -> String {
+        rate == rate.rounded() ? "\(Int(rate))×" : "\(String(format: "%g", rate))×"
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             Button { player.toggle() } label: {
@@ -92,6 +112,21 @@ struct AudioPlayerBar: View {
             Text(TranscriptFormatter.timestamp(player.duration))
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(Palette.inkTertiary)
+            Menu {
+                Picker("Speed", selection: $player.rate) {
+                    ForEach(MeetingPlayer.rates, id: \.self) { Text(Self.label($0)).tag($0) }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Text(Self.label(player.rate))
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .foregroundStyle(player.rate == 1 ? Palette.inkSecondary : Palette.accent)
+            .help("Playback speed")
+            .accessibilityLabel("Playback speed, \(Self.label(player.rate))")
         }
         .frame(maxWidth: 560)
     }

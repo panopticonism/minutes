@@ -21,6 +21,10 @@ cp Resources/Info.plist "$STAGE/Contents/Info.plist"
 cp "$BIN/Minutes" "$STAGE/Contents/MacOS/Minutes"
 cp "$BIN/minutes-mcp" "$STAGE/Contents/MacOS/minutes-mcp"
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$STAGE/Contents/Resources/"
+# Speaker-separation models (CC-BY-4.0, see NOTICE.md inside), fetched once and bundled so the app never downloads.
+./scripts/fetch-models.sh
+ditto Models/speaker-diarization "$STAGE/Contents/Resources/SpeakerModels"
+rm -f "$STAGE/Contents/Resources/SpeakerModels"/.complete-*
 # Accent colour (cobalt), so system-drawn selection and controls match the app.
 xcrun actool Resources/Assets.xcassets --compile "$STAGE/Contents/Resources" \
   --platform macosx --minimum-deployment-target 26.0 --output-format human-readable-text >/dev/null

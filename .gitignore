@@ -9,3 +9,6 @@ build/
 .impeccable/
 .claude/
 .agents/
+
+# Speaker models, fetched by scripts/fetch-models.sh and bundled into the app
+Models/

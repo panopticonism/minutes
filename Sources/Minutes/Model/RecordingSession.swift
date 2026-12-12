@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import MinutesCore
 import Observation
@@ -6,13 +7,25 @@ struct RecordingPrefs {
     var locale: Locale
     var echoCancellation: Bool
     var keepAudio: Bool
+    var vocabulary: Vocabulary
 
     static func current() -> RecordingPrefs {
         let d = UserDefaults.standard
         let id = d.string(forKey: Prefs.localeID) ?? ""
         return RecordingPrefs(locale: id.isEmpty ? Prefs.defaultLocale : Locale(identifier: id),
                               echoCancellation: d.bool(forKey: Prefs.echoCancellation),
-                              keepAudio: d.object(forKey: Prefs.keepAudio) as? Bool ?? true)
+                              keepAudio: d.object(forKey: Prefs.keepAudio) as? Bool ?? true,
+                              vocabulary: Vocabulary(parsing: d.string(forKey: Prefs.vocabulary) ?? ""))
+    }
+}
+
+/// Whether a word is spelled right, per the Mac's dictionary (including words the user taught it).
+@MainActor
+enum SpellCheck {
+    static func isWord(_ w: String) -> Bool {
+        let range = NSSpellChecker.shared.checkSpelling(of: w, startingAt: 0, language: "en", wrap: false,
+                                                        inSpellDocumentWithTag: 0, wordCount: nil)
+        return range.location == NSNotFound
     }
 }
 
@@ -20,6 +33,13 @@ enum Prefs {
     static let localeID = "localeID"
     static let echoCancellation = "echoCancellation"
     static let keepAudio = "keepAudio"
+    /// Words and names to fix after transcription, one per line (see `Vocabulary`).
+    static let vocabulary = "vocabulary"
+    /// Name recordings after the calendar event they happen during (off until turned on).
+    static let useCalendar = "useCalendar"
+    /// After a meeting, tell apart the people on the other side (on by default; needs kept audio).
+    static let separateSpeakers = "separateSpeakers"
+    static var separatesSpeakers: Bool { UserDefaults.standard.object(forKey: separateSpeakers) as? Bool ?? true }
     /// "dark" (default), "light" or "system".
     static let appearance = "appearance"
     /// The user asked for English meetings; use their regional English if the Mac is set to one.
@@ -48,7 +68,11 @@ final class RecordingSession {
     private(set) var elapsed: TimeInterval = 0
     private(set) var warnings: [String] = []
     private(set) var activeSources: Set<Speaker> = []
+    /// Paused: the microphone and computer audio are switched off (not just ignored) until resumed.
+    private(set) var isPaused = false
     var notes: String = "" { didSet { scheduleSave(notes: true) } }
+    /// The call this recording is of, when one was going on as it started.
+    @ObservationIgnored var call: CallDetector.Call?
 
     @ObservationIgnored private let store: MeetingStore
     @ObservationIgnored private var mic: MicCapture?
@@ -60,6 +84,9 @@ final class RecordingSession {
     @ObservationIgnored private var notesDirty = false
     @ObservationIgnored private var transcriptDirty = false
     @ObservationIgnored private var warnedNoMic = false
+    @ObservationIgnored private var prefs: RecordingPrefs?
+    @ObservationIgnored private var pausedAt: Date?
+    @ObservationIgnored private var pausedTotal: TimeInterval = 0
 
     init(store: MeetingStore, meeting: Meeting) {
         self.store = store
@@ -69,6 +96,14 @@ final class RecordingSession {
     /// Files the live meeting in another folder (the session writes meeting.json, so it must know).
     func setFolder(_ folderID: String?) {
         meeting.folderID = folderID
+        try? store.save(meeting)
+    }
+
+    /// Takes the title and invited people from the calendar event this meeting is part of.
+    func apply(_ event: CalendarLink.Event) {
+        meeting.title = event.title
+        meeting.attendees = event.attendees
+        meeting.calendarEventID = event.id
         try? store.save(meeting)
     }
 
@@ -108,6 +143,21 @@ final class RecordingSession {
             pipelines[speaker] = pipeline
         }
 
+        self.prefs = prefs
+        await startCaptures(prefs)
+
+        guard !activeSources.isEmpty else {
+            await abandon()
+            throw RecordingError.noSources
+        }
+        phase = .recording
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+    }
+
+    private func startCaptures(_ prefs: RecordingPrefs) async {
+        activeSources = []
         if await AVAudioApplication.requestRecordPermission() {
             do {
                 let capture = MicCapture()
@@ -131,19 +181,37 @@ final class RecordingSession {
         } catch {
             warnings.append("Computer audio: \(error.localizedDescription)")
         }
+    }
 
-        guard !activeSources.isEmpty else {
-            await abandon()
-            throw RecordingError.noSources
-        }
-        phase = .recording
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
+    /// Switches both sources off. The paused stretch is left out of the transcript, the audio and the timer.
+    func pause() {
+        guard phase == .recording, !isPaused else { return }
+        isPaused = true
+        pausedAt = Date()
+        mic?.stop()
+        mic = nil
+        system?.stop()
+        system = nil
+        levels = [:]
+    }
+
+    func resume() async {
+        guard phase == .recording, isPaused, let prefs else { return }
+        if let pausedAt { pausedTotal += Date().timeIntervalSince(pausedAt) }
+        pausedAt = nil
+        isPaused = false
+        await startCaptures(prefs)
+    }
+
+    func togglePause() async {
+        if isPaused { await resume() } else { pause() }
     }
 
     func stop() async {
         guard phase == .recording else { return }
+        if let pausedAt { pausedTotal += Date().timeIntervalSince(pausedAt) }
+        pausedAt = nil
+        isPaused = false
         phase = .finishing
         timer?.invalidate()
         mic?.stop()
@@ -167,7 +235,8 @@ final class RecordingSession {
     }
 
     private func tick() {
-        elapsed = Date().timeIntervalSince(meeting.startedAt)
+        let pausedNow = pausedAt.map { Date().timeIntervalSince($0) } ?? 0
+        elapsed = Date().timeIntervalSince(meeting.startedAt) - pausedTotal - pausedNow
         if !warnedNoMic, activeSources.contains(.me), elapsed > 8, pipelines[.me]?.hasReceivedAudio == false {
             warnedNoMic = true
             warnings.append("No sound is coming from the microphone. Check System Settings → Privacy & Security → Microphone, or pick another input in Sound settings.")
@@ -175,6 +244,10 @@ final class RecordingSession {
     }
 
     private func add(_ segment: Segment) {
+        var segment = segment
+        if let vocabulary = prefs?.vocabulary.adding(meeting.attendees), !vocabulary.isEmpty {
+            segment.text = vocabulary.correct(segment.text, isWord: SpellCheck.isWord)
+        }
         // Drop the mic's copy of what the speakers played (see EchoFilter). Either side can finalize first.
         let near = segments.filter { abs($0.start - segment.start) < 30 }
         if segment.speaker == .me, EchoFilter.isEcho(segment, of: near) { return }

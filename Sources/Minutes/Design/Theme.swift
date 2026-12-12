@@ -62,6 +62,20 @@ enum Palette {
     static let vermilion = Color(light: NSColor(hex: 0xC9321A), dark: NSColor(hex: 0xFF6A4D))
 
     static func speaker(_ s: Speaker) -> Color { s == .me ? me : them }
+
+    /// More voices on the other side: amber, violet, rose, teal, then round again.
+    static let moreVoices: [Color] = [
+        Color(light: NSColor(hex: 0x8F5500), dark: NSColor(hex: 0xF2B45A)),
+        Color(light: NSColor(hex: 0x6B3FB3), dark: NSColor(hex: 0xB89BFF)),
+        Color(light: NSColor(hex: 0xA8326E), dark: NSColor(hex: 0xFF8FC4)),
+        Color(light: NSColor(hex: 0x1F6F8B), dark: NSColor(hex: 0x6CC6E6)),
+    ]
+
+    static func voice(_ key: String) -> Color {
+        if key == "me" { return me }
+        guard key.hasPrefix("them-"), let n = Int(key.dropFirst(5)), n >= 2 else { return them }
+        return moreVoices[(n - 2) % moreVoices.count]
+    }
 }
 
 // MARK: - The tint
@@ -150,11 +164,25 @@ struct PrivacyCurtain: View {
 
 /// Speaker label: filled for Me, outlined for Them, so identity never rests on colour alone.
 struct SpeakerLabel: View {
-    let speaker: Speaker
+    let voice: String
+    let name: String
+
+    init(speaker: Speaker) {
+        voice = speaker.rawValue
+        name = speaker.label
+    }
+
+    init(voice: String, name: String) {
+        self.voice = voice
+        self.name = name
+    }
+
+    private var speaker: Speaker { Voices.speaker(of: voice) }
 
     var body: some View {
-        let color = Palette.speaker(speaker)
-        Text(speaker.label.uppercased())
+        let color = Palette.voice(voice)
+        Text(name.uppercased())
+            .lineLimit(1)
             .font(.system(size: 9.5, weight: .bold))
             .tracking(0.6)
             .foregroundStyle(speaker == .me ? Palette.paper : color)
@@ -171,22 +199,28 @@ struct SpeakerLabel: View {
 /// The recording stamp: vermilion outline, elapsed time. Deliberately still, so it doesn't draw eyes on a shared screen.
 struct RecordingStamp: View {
     let elapsed: TimeInterval
+    var paused = false
 
     var body: some View {
         HStack(spacing: 6) {
-            Circle().fill(Palette.vermilion).frame(width: 7, height: 7)
-            Text("REC")
+            if paused {
+                Image(systemName: "pause.fill").font(.system(size: 8, weight: .bold))
+            } else {
+                Circle().fill(Palette.vermilion).frame(width: 7, height: 7)
+            }
+            Text(paused ? "PAUSED" : "REC")
                 .font(.system(size: 10.5, weight: .bold))
                 .tracking(0.8)
             Text(TranscriptFormatter.timestamp(elapsed))
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
         }
-        .foregroundStyle(Palette.vermilion)
+        .foregroundStyle(paused ? Palette.inkSecondary : Palette.vermilion)
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Palette.vermilion.opacity(0.7), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
+            .strokeBorder((paused ? Palette.inkSecondary : Palette.vermilion).opacity(0.7), lineWidth: 1))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Recording, \(TranscriptFormatter.timestamp(elapsed))")
+        .accessibilityLabel("\(paused ? "Paused" : "Recording"), \(TranscriptFormatter.timestamp(elapsed))")
     }
 }
 

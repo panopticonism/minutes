@@ -48,7 +48,15 @@ Three columns, like Notes and Voice Memos: folders on the tinted shell (All Meet
 - Meeting header buttons (`HeaderButtonStyle`): outlined on the raised ground so they hold up in Dark; Ask is the one labelled, accent button; Hide from AI fills with a light accent wash when on; More (⋯) holds Move to Folder, Show in Finder and, under a divider, Move to Trash, which always confirms.
 - Notes page: plain Markdown on disk, styled as you type in an NSTextView (`NotesEditor.swift`). Headings larger with their `#` dimmed; `-` bullets drawn as accent dots and `- [ ]` as boxes (filled accent with a white tick when done, the line struck through), the marker characters kept but unseen; `**bold**` and `*italic*` with dimmed marks. Return continues a list and ends it on an empty item; Tab and Shift-Tab indent. A quiet bar above the page (Heading ⇧⌘H, Bullets ⇧⌘7, Checklist ⇧⌘L, Bold ⌘B, the same keys as Apple Notes) with Saved/Saving… at its right. No box around the page: it lines up with the meeting title, like the transcript.
 - Ask's context chip: "About <meeting or folder>" above the question box when a chat was started from a meeting or folder; removable until the first question.
+- Saved-prompt picker: appears above the question box while the draft starts with "/"; rows on the raised ground, the chosen one filled accent with white text; a quiet key hint below.
+- Citations in answers are ordinary accent links; clicking one opens the transcript with that turn marked on a raised band.
+- Speaker labels: Me filled; every other voice outlined, Them in the them colour and further voices in amber, violet, rose and teal. The label is a menu (who said this line, new speaker, rename).
+- Call prompt (`CallPrompt.swift`): a 320pt card in the top-right corner, a non-activating floating panel so it never takes focus from the call; vermilion dot, "Record “<event>”?", Record (accent) and Not Now. Leaves after 60 s or when the call ends.
 - Ask's send button sits inside the question box: a round button, faint when the box is empty, an accent arrow once there's a question, and a stop square (ink on paper) while an answer is being written.
+
+## Writing
+
+An ellipsis (…) only where it means something: a command that asks for more input before it acts (*Rename…*), work in progress (*Saving…*, *Finding speakers…*), and macOS's own *Settings…*. Not on commands that act at once or only confirm (*Move to Trash*, *Delete Folder*, *Ask About This Folder*), and not in placeholders.
 
 ## Icon
 

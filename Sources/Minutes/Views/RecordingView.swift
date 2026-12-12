@@ -25,7 +25,7 @@ struct RecordingView: View {
             HSplitView {
                 VStack(alignment: .leading, spacing: 8) {
                     PaneTitle("Your notes")
-                    NotesEditor(text: $session.notes, placeholder: "Type notes while you talk…",
+                    NotesEditor(text: $session.notes, placeholder: "Type notes while you talk",
                                 focusOnAppear: false, compact: true, status: "Saved")
                 }
                 .padding(.horizontal, 18)
@@ -62,9 +62,20 @@ struct RecordingView: View {
                     ProgressView().controlSize(.small)
                     Text(message)
                 case .recording:
-                    RecordingStamp(elapsed: session.elapsed)
-                    LevelMeter(speaker: .me, level: session.levels[.me] ?? 0, active: session.activeSources.contains(.me))
-                    LevelMeter(speaker: .them, level: session.levels[.them] ?? 0, active: session.activeSources.contains(.them))
+                    RecordingStamp(elapsed: session.elapsed, paused: session.isPaused)
+                    Button {
+                        Task { await session.togglePause() }
+                    } label: {
+                        Label(session.isPaused ? "Resume" : "Pause", systemImage: session.isPaused ? "play.fill" : "pause.fill")
+                    }
+                    .buttonStyle(HeaderButtonStyle(prominent: session.isPaused))
+                    .help(session.isPaused ? "Resume recording (⇧⌘P)" : "Pause: turns the microphone and computer audio off (⇧⌘P)")
+                    if session.isPaused {
+                        Text("Nothing is being recorded.")
+                    } else {
+                        LevelMeter(speaker: .me, level: session.levels[.me] ?? 0, active: session.activeSources.contains(.me))
+                        LevelMeter(speaker: .them, level: session.levels[.them] ?? 0, active: session.activeSources.contains(.them))
+                    }
                 case .finishing:
                     ProgressView().controlSize(.small)
                     Text("Finishing the transcript…")

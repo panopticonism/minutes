@@ -12,7 +12,7 @@ if args.contains("--version") {
 if args.contains("--help") || args.contains("-h") {
     print("""
     minutes-mcp — lets an AI assistant read your Minutes meetings over MCP (stdio).
-    Works with any MCP client: Claude, Codex, Gemini CLI, opencode, Cursor, LM Studio…
+    Works with any MCP client: Claude, Codex, Gemini CLI, opencode, Cursor, LM Studio and others.
 
     Claude Code:     claude mcp add --scope user minutes -- "\(CommandLine.arguments[0])"
     Codex:           codex mcp add minutes -- "\(CommandLine.arguments[0])"

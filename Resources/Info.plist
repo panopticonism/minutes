@@ -34,6 +34,19 @@
 	<string>Minutes records your voice in meetings and transcribes it on this Mac. Nothing is uploaded.</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Minutes records what the other people in a call say (your Mac's audio) and transcribes it on this Mac. Nothing is uploaded.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>local.minutes.citation</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>minutes</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Minutes names a recording after the calendar meeting it's part of and notes who was invited. It reads your calendars on this Mac and never changes them.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Minutes transcribes meetings with the on-device speech model.</string>
 </dict>

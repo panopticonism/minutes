@@ -13,6 +13,7 @@ final class AppModel {
     var scope: FolderScope? = .all
     /// The Ask row in the sidebar is selected: the window shows chats instead of meetings.
     var showingAsk = false
+    /// A pending "show this moment" from a citation in Ask: the meeting opens on its transcript there.
     var selection: String?
     private(set) var recording: RecordingSession?
     private(set) var isStarting = false
@@ -38,6 +39,13 @@ final class AppModel {
     var isRecording: Bool { recording != nil }
 
     @ObservationIgnored private var watcher: DirectoryWatcher?
+    /// Notices calls starting and ending (see CallDetector).
+    let calls = CallDetector()
+    let prompts = PromptLibrary()
+    /// A citation was clicked: the meeting view opens its transcript at this time and plays from there.
+    var pendingCitation: (meetingID: String, time: TimeInterval)?
+    /// Meetings whose speakers are being told apart right now.
+    private(set) var findingSpeakers: Set<String> = []
 
     init() {
         let store = MeetingStore()
@@ -50,6 +58,29 @@ final class AppModel {
         watcher = DirectoryWatcher(url: store.meetingsDir) { [weak self] in
             Task { @MainActor in self?.externalChange() }
         }
+        calls.onStart = { [weak self] call in self?.callStarted(call) }
+        calls.onEnd = { [weak self] call in self?.callEnded(call) }
+        calls.start()
+    }
+
+    // MARK: Calls
+
+    private func callStarted(_ call: CallDetector.Call) {
+        guard recording == nil, !isStarting else { return }
+        switch CallPrefs.mode {
+        case .off: return
+        case .record: Task { await startRecording() }
+        case .ask:
+            CallPrompt.show(appName: call.appName, eventTitle: CalendarLink.shared.currentEvent()?.title) { [weak self] in
+                Task { await self?.startRecording() }
+            }
+        }
+    }
+
+    private func callEnded(_ call: CallDetector.Call) {
+        CallPrompt.hide()
+        guard let session = recording, session.call == call, CallPrefs.stopWhenCallEnds else { return }
+        Task { await stopRecording() }
     }
 
     func reload() {
@@ -71,6 +102,21 @@ final class AppModel {
         guard claudeAccess else { return }
         chat.newChat(context: context)
         showingAsk = true
+    }
+
+    /// Opens the meeting a citation link points at, at that moment.
+    func openCitation(_ url: URL) -> Bool {
+        guard let c = Citation.parse(url) else { return false }
+        guard let m = meeting(id: c.meetingID) else {
+            errorMessage = "That meeting isn't in Minutes any more."
+            return true
+        }
+        if let scope, !meetings(in: scope).contains(where: { $0.id == m.id }) { self.scope = .all }
+        if scope == nil { scope = .all }
+        pendingCitation = (m.id, c.time)
+        showingAsk = false
+        selection = m.id
+        return true
     }
 
     func askContext(for m: Meeting) -> ChatContext {
@@ -167,6 +213,10 @@ final class AppModel {
             if case .folder(let id) = scope { folderID = id }
             let meeting = try store.createMeeting(folderID: folderID)
             let session = RecordingSession(store: store, meeting: meeting)
+            if let event = CalendarLink.shared.currentEvent() { session.apply(event) }
+            // Recording during a call: it can stop by itself when the call ends.
+            session.call = calls.current
+            CallPrompt.hide()
             recording = session
             reload()
             selection = meeting.id
@@ -192,6 +242,37 @@ final class AppModel {
         reload()
         selection = session.meeting.id
         revision += 1
+        if Prefs.separatesSpeakers, SpeakerSeparation.isAvailable,
+           let audio = try? store.audioURL(for: session.meeting.id, speaker: .them),
+           FileManager.default.fileExists(atPath: audio.path) {
+            findSpeakers(session.meeting.id, quiet: true)
+        }
+    }
+
+    /// Tells apart the people on the other side and labels their lines (Speaker 2, Speaker 3, …).
+    /// `quiet` skips the error message (after a recording, when it runs on its own).
+    func findSpeakers(_ id: String, quiet: Bool = false) {
+        guard !findingSpeakers.contains(id) else { return }
+        findingSpeakers.insert(id)
+        let store = store
+        Task {
+            defer { findingSpeakers.remove(id) }
+            do {
+                let audio = try store.audioURL(for: id, speaker: .them)
+                let turns = try await Task.detached(priority: .utility) { try await SpeakerSeparation.turns(in: audio) }.value
+                // Read the transcript only now, so edits made while this ran aren't lost.
+                let segments = store.transcript(id: id)
+                let labelled = Voices.assign(turns, to: segments)
+                if labelled != segments { try store.saveTranscript(labelled, id: id) }
+                revision += 1
+                if !quiet {
+                    let voices = Set(labelled.filter { $0.speaker == .them }.map(\.voiceKey)).count
+                    errorMessage = voices > 1 ? "Found \(voices) speakers on the other side." : "Only one speaker found on the other side."
+                }
+            } catch {
+                if !quiet { errorMessage = "Couldn't tell the speakers apart: \(error.localizedDescription)" }
+            }
+        }
     }
 
     // MARK: Editing

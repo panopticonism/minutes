@@ -364,3 +364,125 @@ private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any]) ->
         #expect(off.text.contains("AI access is turned off"))
     }
 }
+
+@Suite struct VoiceTests {
+    @Test func turnsSplitByVoiceAndUseNames() {
+        let segs = [
+            Segment(speaker: .them, start: 0, end: 2, text: "Hi."),
+            Segment(speaker: .them, start: 2, end: 4, text: "Hello there.", voice: "them-2"),
+            Segment(speaker: .them, start: 4, end: 6, text: "Shall we start?", voice: "them-2"),
+            Segment(speaker: .me, start: 6, end: 8, text: "Yes."),
+        ]
+        let turns = TranscriptFormatter.turns(segs)
+        #expect(turns.map(\.voice) == ["them", "them-2", "me"])
+        #expect(turns[1].segmentIDs.count == 2)
+        var m = Meeting(id: "2026-12-12-100000", title: "Sync", startedAt: Date())
+        m.speakerNames = ["them": "Dana"]
+        let text = TranscriptFormatter.transcriptText(segs, names: m.speakerName)
+        #expect(text.contains("Dana: Hi."))
+        #expect(text.contains("Speaker 2: Hello there. Shall we start?"))
+        #expect(text.contains("Me: Yes."))
+        #expect(TranscriptFormatter.markdown(meeting: m, segments: segs, notes: "", summary: nil).contains("\"Dana\" is the other side"))
+    }
+
+    @Test func oldFilesStillLoad() throws {
+        let json = #"{"id":"2026-12-12-100000","title":"Old","startedAt":"2026-12-12T09:00:00Z","hiddenFromClaude":false}"#
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        let m = try d.decode(Meeting.self, from: Data(json.utf8))
+        #expect(m.speakerNames.isEmpty && m.attendees.isEmpty && m.calendarEventID == nil)
+        let seg = try JSONDecoder().decode(Segment.self, from: Data(#"{"id":"\#(UUID().uuidString)","speaker":"them","start":1,"end":2,"text":"x"}"#.utf8))
+        #expect(seg.voice == nil && seg.voiceKey == "them")
+    }
+
+    @Test func searchNamesWhoSaidIt() throws {
+        let store = try tempStore()
+        var m = try store.createMeeting(title: "Pricing")
+        m.speakerNames = ["them-2": "Lars"]
+        try store.save(m)
+        try store.saveTranscript([Segment(speaker: .them, start: 5, end: 6, text: "The pilot costs less.", voice: "them-2")], id: m.id)
+        let hit = try #require(store.search("pilot", includeHidden: false).first?.hits.first)
+        #expect(hit.who == "Lars")
+    }
+}
+
+@Suite struct VocabularyTests {
+    // A tiny stand-in dictionary: these count as real words.
+    let realWords: Set<String> = ["tomorrow", "and", "will", "review", "the", "rollout", "with", "group", "team", "at",
+                                  "cooper", "netties", "post", "cuban", "needs", "is", "a", "database", "doing"]
+    func isWord(_ w: String) -> Bool { realWords.contains(w.lowercased()) }
+
+    @Test func fixesCloseMishearingsButNotRealWords() {
+        let v = Vocabulary(parsing: "Kubernetes\nNovozymes\nOisín\nQdrant\n# a comment\n")
+        let heard = "Tomorrow, Siobhan and Doisin will review the Kubernet's rollout with the group team at Novizzymes."
+        #expect(v.correct(heard, isWord: isWord)
+                == "Tomorrow, Siobhan and Oisín will review the Kubernetes rollout with the group team at Novozymes.")
+    }
+
+    @Test func rulesReplaceExactPhrases() {
+        let v = Vocabulary(parsing: "cooper netties -> Kubernetes\ngroup team → Qdrant team")
+        #expect(v.rules.count == 2)
+        #expect(v.correct("Cooper  netties is doing the group team review", isWord: isWord) == "Kubernetes is doing the Qdrant team review")
+    }
+
+    @Test func joinsSplitWordsAndFixesCase() {
+        let v = Vocabulary(terms: ["PostgreSQL"])
+        #expect(v.correct("postgre sql is a database", isWord: isWord) == "PostgreSQL is a database")
+    }
+
+    @Test func leavesShortWordsAndEmptyListsAlone() {
+        #expect(Vocabulary(terms: ["Bo"]).correct("go to bo", isWord: isWord) == "go to bo")
+        #expect(Vocabulary().correct("unchanged", isWord: isWord) == "unchanged")
+        #expect(Vocabulary(terms: ["Dana"]).adding(["Lars", "Dana"]).terms == ["Dana", "Lars"])
+    }
+}
+
+@Suite struct AskExtrasTests {
+    @Test func citationsRoundTrip() throws {
+        let url = try #require(Citation.url(meetingID: "2026-12-11-0930-acme", time: 724))
+        #expect(url.absoluteString == "minutes://meeting/2026-12-11-0930-acme?t=12:04")
+        let c = try #require(Citation.parse(url))
+        #expect(c.meetingID == "2026-12-11-0930-acme" && c.time == 724)
+        #expect(Citation.parse(URL(string: "minutes://meeting/abc?t=1:02:03")!)?.time == 3723)
+        #expect(Citation.parse(URL(string: "minutes://meeting/abc?t=90")!)?.time == 90)
+        #expect(Citation.parse(URL(string: "https://example.com/meeting/abc")!) == nil)
+        #expect(Citation.parse(URL(string: "minutes://meeting/..%2Fetc?t=1")!) == nil)
+    }
+
+    @Test func promptsMatchTitleFirst() {
+        let found = SavedPrompt.matching("act", in: SavedPrompt.builtIn)
+        #expect(found.first?.title == "Action items")
+        #expect(SavedPrompt.matching("", in: SavedPrompt.builtIn).count == SavedPrompt.builtIn.count)
+        #expect(SavedPrompt.matching("email", in: SavedPrompt.builtIn).map(\.title) == ["Follow-up email"])
+    }
+}
+
+@Suite struct SpeakerAssignTests {
+    func seg(_ s: Speaker, _ start: TimeInterval, _ end: TimeInterval, voice: String? = nil) -> Segment {
+        var x = Segment(speaker: s, start: start, end: end, text: "x")
+        x.voice = voice
+        return x
+    }
+
+    @Test func labelsByOverlapInOrderOfFirstSpeaking() {
+        let segments = [seg(.them, 0, 4), seg(.me, 4, 6), seg(.them, 6, 9), seg(.them, 10, 12), seg(.them, 14.5, 14.9)]
+        let turns = [SpeakerTurn(start: 0, end: 4.2, speaker: "S7"),
+                     SpeakerTurn(start: 5.8, end: 9.5, speaker: "S2"),
+                     SpeakerTurn(start: 9.6, end: 12, speaker: "S7"),
+                     SpeakerTurn(start: 15, end: 16, speaker: "S9")]
+        let out = Voices.assign(turns, to: segments)
+        #expect(out.map(\.voiceKey) == ["them", "me", "them-2", "them", "them-3"])
+    }
+
+    @Test func oneVoiceMeansPlainThem() {
+        let segments = [seg(.them, 0, 4, voice: "them-2"), seg(.them, 5, 8)]
+        let out = Voices.assign([SpeakerTurn(start: 0, end: 9, speaker: "A")], to: segments)
+        #expect(out.map(\.voiceKey) == ["them", "them"])
+    }
+
+    @Test func linesFarFromAnyTurnStayThem() {
+        let segments = [seg(.them, 0, 2), seg(.them, 3, 5), seg(.them, 30, 31)]
+        let turns = [SpeakerTurn(start: 0, end: 2, speaker: "A"), SpeakerTurn(start: 3, end: 5, speaker: "B")]
+        #expect(Voices.assign(turns, to: segments).map(\.voiceKey) == ["them", "them-2", "them"])
+    }
+}

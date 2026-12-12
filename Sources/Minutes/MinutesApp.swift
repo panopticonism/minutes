@@ -29,6 +29,10 @@ struct MinutesApp: App {
                 .modifier(AppearanceModifier())
                 .frame(minWidth: 960, minHeight: 560)
                 .onAppear { delegate.model = model }
+                // Citation links (minutes://meeting/<id>?t=…) from Ask, or from an answer in Claude Desktop.
+                .onOpenURL { url in
+                    if model.openCitation(url) { NSApp.activate() }
+                }
         }
         .defaultSize(width: 1100, height: 720)
         .commands {
@@ -36,6 +40,11 @@ struct MinutesApp: App {
                 Button(model.isRecording ? "Stop Recording" : "Start Recording") { model.toggleRecording() }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                     .disabled(model.isStarting)
+                Button(model.recording?.isPaused == true ? "Resume Recording" : "Pause Recording") {
+                    Task { await model.recording?.togglePause() }
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(model.recording?.phase != .recording)
             }
             CommandGroup(after: .newItem) {
                 AskCommand(model: model)
@@ -79,7 +88,7 @@ struct MenuBarLabel: View {
 
     var body: some View {
         if let session = model.recording {
-            Image(systemName: "record.circle.fill")
+            Image(systemName: session.isPaused ? "pause.circle.fill" : "record.circle.fill")
             // With the curtain drawn the menu bar stays quiet too: no running timer on a shared screen.
             if !model.curtainDrawn { Text(TranscriptFormatter.timestamp(session.elapsed)) }
         } else {
@@ -98,11 +107,14 @@ struct MenuBarMenu: View {
             model.toggleRecording()
         }
         .disabled(model.isStarting)
+        if let session = model.recording, session.phase == .recording {
+            Button(session.isPaused ? "Resume Recording" : "Pause Recording") { Task { await session.togglePause() } }
+        }
         Button(model.curtainDrawn ? "Open Curtain" : "Draw Curtain") { model.curtainDrawn.toggle() }
         Divider()
         Button("Open Minutes") { show() }
         if model.claudeAccess {
-            Button("Ask About Meetings…") {
+            Button("Ask About Meetings") {
                 model.showingAsk = true
                 show()
             }
@@ -124,7 +136,7 @@ struct AskCommand: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button("Ask About Meetings…") {
+        Button("Ask About Meetings") {
             openWindow(id: "main")
             model.showingAsk = true
             NSApp.activate()

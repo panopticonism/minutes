@@ -9,6 +9,8 @@ A private meeting recorder for macOS, in the spirit of Granola and MacWhisper. I
 - **Audio is kept** with each meeting (`me.m4a`, `them.m4a`, owner-only) so you can play it back; click a time in the transcript to play from there. Turn off *Settings → Recording → Keep audio recordings* to discard it after transcription.
 - **Files are owner-only** (folders 0700, files 0600) in `~/Library/Application Support/Minutes/`.
 - **An AI is the one thing that can take text off the Mac.** When an AI reads a meeting, that text goes to its provider: Anthropic for Claude, OpenAI for Codex, and so on. With a local model it stays here. Hide a meeting (the eye button) or a whole folder (right-click it) to keep it from every AI, or turn AI access off under *Settings → AI*. The tools enforce all of these, so no assistant can get around them. Deleting a hidden folder keeps its meetings hidden.
+- **Speakers are told apart on this Mac.** The speaker models are bundled inside the app at build time and loaded from there; Minutes never downloads them or anything else.
+- **Call detection and the calendar stay on this Mac.** Minutes notices a call by asking Core Audio which apps are using the microphone; it records nothing until you say so (or you set it to). Calendar naming is off until you turn it on, reads your calendars through EventKit and never changes them.
 - macOS downloads the speech model from Apple once per language.
 
 ## Requirements
@@ -23,6 +25,8 @@ macOS 26 or later, on Apple silicon. Xcode or the Swift 6 toolchain to build.
 swift test                        # storage, MCP and chat tests
 ```
 
+The first build fetches the speaker models (about 21 MB, pinned to one revision and checked against published SHA-256s) into `Models/`, which isn't committed; `build-app.sh` bundles them into the app. The build also downloads the [FluidAudio](https://github.com/FluidInference/FluidAudio) source package; Minutes uses only its diarization part.
+
 The app is ad-hoc signed. macOS ties permissions to the signature, so after a rebuild it may ask again for the microphone and "System Audio Recording Only".
 
 ## Use
@@ -32,11 +36,23 @@ The app is ad-hoc signed. macOS ties permissions to the signature, so after a re
 3. File meetings into folders by type (*New Folder* at the bottom of the folders column). Drag meetings onto a folder, use *Move to Folder* on a meeting, or record while a folder is open to file the new meeting there. Deleting a folder never deletes its meetings; they go to Unfiled.
 4. Press **⌘J** and ask things like *"What did we decide about the launch in today's meeting?"* or, per folder, *"Across my Sales calls, what objections keep coming up?"* Summaries an AI saves show on the meeting's Summary tab.
 
+**While recording:** Pause (⇧⌘P) stops both microphone and Mac audio until you resume; nothing in between is kept, and the timer and transcript skip the gap.
+
+**Calls:** when Zoom, Teams, Webex, FaceTime, Slack, Discord, Skype or a browser (Meet and others) starts using the microphone, a small card asks whether to record. *Settings → Recording → Calls* can make it start recording by itself, or do nothing, and can stop the recording when the call ends.
+
+**Calendar:** turn on *Name meetings from my calendar* and a recording made during an event takes its title, and the invited people show under the title ("With Dana, Lars +1").
+
+**Afterwards:** in the transcript, click a speaker label to say who said a line, add a speaker or rename one ("Them" → "Dana"); the pencil (or right-click → *Edit Words*) fixes a line's words. The player has a speed menu (0.75×–2×).
+
+**Several people on the other side:** after a meeting, Minutes listens to the saved audio of the other side and labels each line Them, Speaker 2, Speaker 3… (a "Finding speakers…" note shows while it works). Rename them from a speaker label. *Find Speakers* in a meeting's ⋯ menu does the same for older meetings, and *Settings → Recording* can turn it off. It needs the audio, so it doesn't run when *Keep audio recordings* is off.
+
+**Words and names:** *Settings → Recording → Words and names* takes one term per line. Apple's on-device model ignores custom-word hints, so Minutes corrects the text afterwards: close mishearings that aren't real words ("Kubernet's" → "Kubernetes") are fixed by sound, and `heard -> meant` lines fix exact phrases. Invited people's names are added automatically. Lists made later can be applied to a meeting with *Fix Words in Transcript* in its ⋯ menu.
+
 On speakers instead of headphones, the mic also hears the other side. Minutes drops "Me" lines that repeat what "Them" said a moment earlier. macOS echo cancellation is an extra, experimental setting: on some audio setups it fails and leaves the mic silent, so it's off by default.
 
 ## Ask about meetings
 
-Select **Ask** at the top of the sidebar (or press ⌘J) to chat about your meetings in the main window. Chats are kept in the middle column. Name a folder to ask across it. *Ask About This Folder…* (right-click a folder) and *Ask About This Meeting…* (the meeting's ⋯ menu) start a chat for you, and *Summarize with AI* on an empty Summary tab writes and saves a summary.
+Select **Ask** at the top of the sidebar (or press ⌘J) to chat about your meetings in the main window. Chats are kept in the middle column. Name a folder to ask across it. *Ask About This Folder* (right-click a folder) and the *Ask* button on a meeting start a chat for you, and *Summarize with AI* on an empty Summary tab writes and saves a summary.
 
 Pick the engine under the chat box or in *Settings → AI*:
 
@@ -46,6 +62,10 @@ Pick the engine under the chat box or in *Settings → AI*:
 | opencode | `opencode run --standalone`, with a config of Minutes' own that denies shell, edits and web | That model's provider (stays local with an Ollama model) |
 | Local model | Any OpenAI-compatible server on this Mac: Ollama or LM Studio. Minutes calls the tools itself and refuses any address that isn't localhost | Nowhere |
 | Custom command | Any CLI agent, e.g. `codex exec --skip-git-repo-check {prompt}` or `gemini -p {prompt}`. Connect Minutes to that agent first (below) | That agent's provider |
+
+**Saved prompts:** type `/` in the question box to pick one (↑↓, Return or Tab), or use *Prompts* under the box. Edit them in *Settings → AI*; right-click a question you asked to save it.
+
+**Citations:** answers link the moments they quote, like [12:04]. Clicking one opens the meeting's transcript at that line and plays from there. The links (`minutes://meeting/<id>?t=12:04`) also work from Claude Desktop answers.
 
 Every engine reads meetings through the same tools, so hidden meetings and folders and the AI access switch apply to all of them. Chats are saved in `Chats/` in the data folder, owner-only.
 
@@ -88,3 +108,7 @@ To check audio and transcription without the UI:
 ```bash
 open -W --env MINUTES_DATA_DIR=/tmp/minutes-test --stdout /dev/stdout build/Minutes.app --args --selftest-record 15
 ```
+
+## Credits
+
+Speaker separation uses [FluidAudio](https://github.com/FluidInference/FluidAudio) (Apache-2.0) with Core ML models from [FluidInference/speaker-diarization-coreml](https://huggingface.co/FluidInference/speaker-diarization-coreml): modified Core ML conversions of [pyannote speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1), WeSpeaker embeddings and BUT Speech@FIT PLDA parameters, by pyannote, WeSpeaker, BUT Speech@FIT and Fluid Inference, licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/). Their LICENSE and NOTICE.md ship inside the app in `Contents/Resources/SpeakerModels/`.

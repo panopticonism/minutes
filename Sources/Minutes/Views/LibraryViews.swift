@@ -71,7 +71,7 @@ struct FoldersColumn: View {
                         }
                         .contextMenu {
                             if model.claudeAccess {
-                                Button("Ask About This Folder…") {
+                                Button("Ask About This Folder") {
                                     model.ask(about: ChatContext(kind: .folder, ref: f.name, label: f.name))
                                 }
                                 .disabled(f.hiddenFromClaude)
@@ -81,7 +81,7 @@ struct FoldersColumn: View {
                             Toggle("Hide from AI", isOn: Binding(get: { f.hiddenFromClaude },
                                                                      set: { model.setFolderHidden(f.id, $0) }))
                             Divider()
-                            Button("Delete Folder…", role: .destructive) { naming = nil; confirmDelete = f }
+                            Button("Delete Folder", role: .destructive) { naming = nil; confirmDelete = f }
                         }
                 }
             } header: {

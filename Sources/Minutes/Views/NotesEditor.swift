@@ -64,7 +64,7 @@ enum NotesFormat: CaseIterable {
 /// The notes page with its formatting bar. `compact` is the narrow pane beside a live recording.
 struct NotesEditor: View {
     @Binding var text: String
-    var placeholder = "Start typing your notes…"
+    var placeholder = "Start typing your notes"
     var focusOnAppear = true
     var compact = false
     /// Shown at the right of the bar, e.g. "Saved".

@@ -427,7 +427,7 @@ public final class MCPServer {
             for h in r.hits {
                 switch h.place {
                 case .transcript:
-                    out.append("- [\(TranscriptFormatter.timestamp(h.time ?? 0))] \(h.speaker?.label ?? ""): \(h.snippet)")
+                    out.append("- [\(TranscriptFormatter.timestamp(h.time ?? 0))] \(h.who ?? h.speaker?.label ?? ""): \(h.snippet)")
                 default:
                     out.append("- (\(h.place.rawValue)) \(h.snippet)")
                 }
