@@ -25,8 +25,8 @@ struct RecordingView: View {
             HSplitView {
                 VStack(alignment: .leading, spacing: 8) {
                     PaneTitle("Your notes")
-                    NotesEditor(text: $session.notes, prompt: "Type notes while you talk…",
-                                hint: "Saved with the meeting.", focusOnAppear: false)
+                    NotesEditor(text: $session.notes, placeholder: "Type notes while you talk…",
+                                focusOnAppear: false, compact: true, status: "Saved")
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 14)

@@ -35,7 +35,7 @@ Three columns, like Notes and Voice Memos: folders on the tinted shell (All Meet
 
 **Ask** is the first row of the folders column. Selecting it swaps the two right columns: saved chats (newest first, New Chat pinned at the top) on the raised ground, and the conversation on the workspace. Answers render as markdown at reading measure, with the agent's steps ("Read folder …") in small tertiary type above them and the engine named below. The question box sits at the bottom with the engine picker and one plain line saying where the text goes; Local model is the only one marked in the Them green, because nothing leaves the Mac.
 
-**Notes** are an outlined page (raised ground, rule border, accent border when focused) with a tertiary prompt while empty, so it reads as writable at a glance.
+**Notes** are an open page with the caret already in it, a formatting bar above, and a prompt plus a one-line Markdown hint while empty, so it reads as writable at a glance.
 
 ## Components
 
@@ -45,7 +45,8 @@ Three columns, like Notes and Voice Memos: folders on the tinted shell (All Meet
 - `RecordingStamp`: vermilion outline, REC and elapsed time. Deliberately still (no pulse) so it doesn't draw eyes on a shared screen.
 - `LevelMeter`: eight bars in the speaker's colour beside its label.
 - Transcript turns: speaker label and time on one line, the words below at reading measure, all on the same left edge as the meeting title. With audio the time is an accent "▶ 01:23" that plays from there.
-- Meeting header buttons (`HeaderButtonStyle`): outlined on the raised ground so they hold up in Dark; Ask is the one labelled, accent button; Hide from AI fills with a light accent wash when on; More (⋯) holds Move to Folder, Show in Finder and, under a divider, Move to Trash…, which always confirms.
+- Meeting header buttons (`HeaderButtonStyle`): outlined on the raised ground so they hold up in Dark; Ask is the one labelled, accent button; Hide from AI fills with a light accent wash when on; More (⋯) holds Move to Folder, Show in Finder and, under a divider, Move to Trash, which always confirms.
+- Notes page: plain Markdown on disk, styled as you type in an NSTextView (`NotesEditor.swift`). Headings larger with their `#` dimmed; `-` bullets drawn as accent dots and `- [ ]` as boxes (filled accent with a white tick when done, the line struck through), the marker characters kept but unseen; `**bold**` and `*italic*` with dimmed marks. Return continues a list and ends it on an empty item; Tab and Shift-Tab indent. A quiet bar above the page (Heading ⇧⌘H, Bullets ⇧⌘7, Checklist ⇧⌘L, Bold ⌘B, the same keys as Apple Notes) with Saved/Saving… at its right. No box around the page: it lines up with the meeting title, like the transcript.
 - Ask's context chip: "About <meeting or folder>" above the question box when a chat was started from a meeting or folder; removable until the first question.
 - Ask's send button sits inside the question box: a round button, faint when the box is empty, an accent arrow once there's a question, and a stop square (ink on paper) while an answer is being written.
 

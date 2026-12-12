@@ -20,6 +20,7 @@ struct MeetingDetailView: View {
     @State private var loaded = false
     @State private var confirmTrash = false
     @State private var notesSave: Task<Void, Never>?
+    @State private var notesSaved = true
     @State private var player: MeetingPlayer?
 
     private var meeting: Meeting? { model.meeting(id: meetingID) }
@@ -39,11 +40,11 @@ struct MeetingDetailView: View {
                     }
                 }
             case .notes:
-                NotesEditor(text: $notes)
-                    .frame(maxWidth: 680, alignment: .leading)
+                NotesEditor(text: $notes, status: notesStatus)
+                    .frame(maxWidth: 700, alignment: .leading)
                     .padding(.horizontal, 22)
-                    .padding(.vertical, 16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .onChange(of: notes) { saveNotesSoon() }
             case .transcript:
                 TranscriptList(segments: segments, live: [:], onSeek: player.map { p in { t in p.seek(to: t); p.play() } })
@@ -147,7 +148,7 @@ struct MeetingDetailView: View {
                 Menu("Move to Folder") { FolderMenuItems(meetingIDs: [meetingID]) }
                 Button("Show in Finder") { model.revealInFinder(meetingID) }
                 Divider()
-                Button("Move to Trash…", role: .destructive) { confirmTrash = true }
+                Button("Move to Trash", role: .destructive) { confirmTrash = true }
                     .disabled(model.recording?.meeting.id == meetingID)
             } label: {
                 Image(systemName: "ellipsis")
@@ -204,7 +205,12 @@ struct MeetingDetailView: View {
         model.update(m)
     }
 
+    private var notesStatus: String {
+        notes.isEmpty ? "Saved as you type" : (notesSaved ? "Saved" : "Saving…")
+    }
+
     private func saveNotesSoon() {
+        notesSaved = false
         notesSave?.cancel()
         notesSave = Task {
             try? await Task.sleep(for: .seconds(0.8))
@@ -215,8 +221,9 @@ struct MeetingDetailView: View {
 
     private func flushNotes() {
         notesSave?.cancel()
-        guard loaded, notes != model.store.notes(id: meetingID) else { return }
+        guard loaded, notes != model.store.notes(id: meetingID) else { notesSaved = true; return }
         try? model.store.saveNotes(notes, id: meetingID)
+        notesSaved = true
     }
 
     private func copyAll() {
