@@ -17,6 +17,9 @@ final class AppModel {
     var selection: String?
     private(set) var recording: RecordingSession?
     private(set) var isStarting = false
+    /// Stop was asked for while the recording was still starting (loading the speech model): it stops
+    /// as soon as it has started, instead of being left running with nothing to stop it.
+    @ObservationIgnored private var stopRequested = false
     var errorMessage: String?
     /// Privacy Curtain: covers meeting content (for screen sharing). Recording continues underneath.
     var curtainDrawn = false
@@ -147,6 +150,7 @@ final class AppModel {
     }
 
     private func externalChange() {
+        recording?.refresh()
         reload()
         claudeAccess = store.loadSettings().claudeAccess
         revision += 1
@@ -279,7 +283,12 @@ final class AppModel {
             selection = meeting.id
             showingAsk = false // a new recording always comes to the front
             do {
+                stopRequested = false
                 try await session.start(prefs: .current())
+                if stopRequested {
+                    isStarting = false
+                    await stopRecording()
+                }
             } catch {
                 recording = nil
                 try? store.trash(id: meeting.id)
@@ -294,6 +303,10 @@ final class AppModel {
 
     func stopRecording() async {
         guard let session = recording else { return }
+        guard !isStarting else {
+            stopRequested = true
+            return
+        }
         await session.stop()
         recording = nil
         reload()
@@ -319,7 +332,9 @@ final class AppModel {
                 let found = try await Task.detached(priority: .utility) { try await SpeakerSeparation.turns(in: audio) }.value
                 // Read the transcript only now, so edits made while this ran aren't lost.
                 let segments = store.transcript(id: id)
-                let (labelled, keys) = Voices.assignment(found.turns, to: segments)
+                // Turns are timed from the start of the audio file; lines from the start of the meeting.
+                let offset = store.meeting(id: id)?.meetingTime(0, speaker: .them) ?? 0
+                let (labelled, keys) = Voices.assignment(found.turns.map { $0.shifted(by: offset) }, to: segments)
                 if labelled != segments { try store.saveTranscript(labelled, id: id) }
                 // Keep each voice's embedding with the meeting, so naming a speaker later teaches Minutes the voice.
                 var embeddings: [String: [Float]] = [:]
@@ -342,15 +357,21 @@ final class AppModel {
     /// already named in this meeting keep their names. Returns the names it gave.
     @discardableResult
     private func recognizeVoices(_ embeddings: [String: [Float]], in id: String) -> [String] {
-        guard Prefs.recognizesVoices, !embeddings.isEmpty, var m = store.meeting(id: id) else { return [] }
+        guard Prefs.recognizesVoices, !embeddings.isEmpty, let m = store.meeting(id: id) else { return [] }
         let prints = store.voiceprints()
         guard !prints.isEmpty else { return [] }
         let open = embeddings.filter { m.speakerNames[$0.key] == nil }
         let taken = Set(m.speakerNames.values.map { $0.lowercased() })
         let names = VoiceMatch.names(for: open, from: prints.filter { !taken.contains($0.name.lowercased()) })
         guard !names.isEmpty else { return [] }
-        for (key, name) in names { m.speakerNames[key] = name }
-        try? store.save(m)
+        do {
+            try store.updateMeeting(id: id) { m in
+                for (key, name) in names where m.speakerNames[key] == nil { m.speakerNames[key] = name }
+            }
+        } catch {
+            errorMessage = "Couldn't save the recognised speakers: \(error.localizedDescription)"
+            return []
+        }
         reload()
         return Array(names.values)
     }
@@ -424,32 +445,17 @@ final class AppModel {
     func addToClaudeDesktop() throws -> String {
         let url = Self.claudeDesktopConfigURL
         let fm = FileManager.default
-        var config: [String: Any] = [:]
-        if fm.fileExists(atPath: url.path) {
-            let data = try Data(contentsOf: url)
-            if !data.isEmpty {
-                guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    throw SetupError.unreadableConfig
-                }
-                config = obj
-            }
+        let existing = fm.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+        let updated = try ClaudeDesktopConfig.adding(command: mcpExecutablePath, to: existing)
+        if existing != nil {
             let backup = url.deletingLastPathComponent().appendingPathComponent("claude_desktop_config.backup-before-minutes.json")
             if !fm.fileExists(atPath: backup.path) { try fm.copyItem(at: url, to: backup) }
         } else {
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         }
-        var servers = config["mcpServers"] as? [String: Any] ?? [:]
-        servers["minutes"] = ["command": mcpExecutablePath]
-        config["mcpServers"] = servers
-        let out = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        try out.write(to: url, options: .atomic)
+        try updated.write(to: url, options: .atomic)
         return "Added. Quit and reopen Claude Desktop to use it."
     }
-}
-
-enum SetupError: LocalizedError {
-    case unreadableConfig
-    var errorDescription: String? { "Claude Desktop's config file isn't valid JSON, so it was left alone." }
 }
 
 /// Calls back (debounced) when anything under a folder changes.

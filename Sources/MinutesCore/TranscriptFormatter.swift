@@ -45,9 +45,11 @@ public enum TranscriptFormatter {
         return turns
     }
 
-    /// `names` maps voice keys to names (a meeting's `speakerName`); without it, "Me" / "Them" / "Speaker 2".
+    /// `names` maps voice keys to names (a meeting's `speakerNamer`); without it, "Me" / "Them", or
+    /// "Speaker 1", "Speaker 2"… when the other side has several voices.
     public static func transcriptText(_ segments: [Segment], names: ((String) -> String)? = nil) -> String {
-        let name = names ?? Voices.defaultName
+        let keys = Array(Set(segments.map(\.voiceKey)))
+        let name = names ?? { Voices.defaultName($0, among: keys) }
         return turns(segments).map { "[\(timestamp($0.start))] \(name($0.voice)): \($0.text)" }.joined(separator: "\n")
     }
 
@@ -76,9 +78,12 @@ public enum TranscriptFormatter {
         out += "- folder: \(folder ?? "Unfiled")\n"
         if meeting.endedAt == nil { out += "- status: still recording\n" }
         let voices = Voices.sorted(segments.map(\.voiceKey) + ["me", "them"])
+        let name = meeting.speakerNamer(for: segments)
+        let several = Voices.severalOthers(voices)
         out += "- speakers: " + voices.map { k -> String in
-            let who = k == "me" ? "the user (microphone)" : (k == "them" ? "the other side (computer audio)" : "another voice on the other side")
-            return "\"\(meeting.speakerName(k))\" is \(who)"
+            let who = k == "me" ? "the user (microphone)"
+                : several ? "a voice on the other side (computer audio)" : "the other side (computer audio)"
+            return "\"\(name(k))\" is \(who)"
         }.joined(separator: "; ") + "\n"
         if !meeting.attendees.isEmpty { out += "- invited: \(meeting.attendees.joined(separator: ", "))\n" }
         if sections.contains(.summary) {
@@ -89,7 +94,7 @@ public enum TranscriptFormatter {
             out += "\n\(h)# User's notes\n\n" + (n.isEmpty ? "_None._" : n) + "\n"
         }
         if sections.contains(.transcript) {
-            out += "\n\(h)# Transcript\n\n" + (segments.isEmpty ? "_Empty._" : transcriptText(segments, names: meeting.speakerName)) + "\n"
+            out += "\n\(h)# Transcript\n\n" + (segments.isEmpty ? "_Empty._" : transcriptText(segments, names: name)) + "\n"
         }
         return out
     }

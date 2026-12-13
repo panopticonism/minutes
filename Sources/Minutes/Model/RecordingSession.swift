@@ -95,32 +95,42 @@ final class RecordingSession {
         self.meeting = meeting
     }
 
-    /// Files the live meeting in another folder (the session writes meeting.json, so it must know).
+    /// Changes meeting.json as it is on disk and keeps the session's copy in step. Only the fields named
+    /// change, so a title the AI set over MCP during the recording isn't overwritten by an older copy.
+    private func updateMeeting(_ change: (inout Meeting) -> Void) {
+        do { meeting = try store.updateMeeting(id: meeting.id, change) }
+        catch { warnings.append("Saving failed: \(error.localizedDescription)") }
+    }
+
+    /// Picks up changes made elsewhere (the AI renamed the meeting, or it was filed in a folder).
+    func refresh() {
+        if let m = store.meeting(id: meeting.id) { meeting = m }
+    }
+
+    /// Files the live meeting in another folder.
     func setFolder(_ folderID: String?) {
-        meeting.folderID = folderID
-        try? store.save(meeting)
+        updateMeeting { $0.folderID = folderID }
     }
 
     /// Takes the title and invited people from the calendar event this meeting is part of.
     func apply(_ event: CalendarLink.Event) {
-        meeting.title = event.title
-        meeting.attendees = event.attendees
-        meeting.calendarEventID = event.id
-        try? store.save(meeting)
+        updateMeeting {
+            $0.title = event.title
+            $0.attendees = event.attendees
+            $0.calendarEventID = event.id
+        }
     }
 
     func rename(_ title: String) {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        meeting.title = t
-        try? store.save(meeting)
+        updateMeeting { $0.title = t }
     }
 
     func start(prefs: RecordingPrefs) async throws {
         phase = .preparing("Loading the on-device speech model…")
         let locale = try await LiveTranscriber.prepare(locale: prefs.locale)
-        meeting.locale = locale.identifier(.bcp47)
-        try store.save(meeting)
+        meeting = try store.updateMeeting(id: meeting.id) { $0.locale = locale.identifier(.bcp47) }
 
         phase = .preparing("Starting audio…")
         activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
@@ -174,6 +184,10 @@ final class RecordingSession {
             warnings.append("Microphone access is off. Turn it on in System Settings → Privacy & Security → Microphone.")
         }
 
+        // Without permission the capture "works" but is silent, so check first and say so plainly.
+        if await SystemAudioPermission.request() == false {
+            warnings.append(SystemAudioPermission.deniedMessage)
+        }
         do {
             let capture = SystemAudioCapture()
             let pipeline = pipelines[.them]!
@@ -220,9 +234,20 @@ final class RecordingSession {
         system?.stop()
         for pipeline in pipelines.values { await pipeline.finish() }
         volatile = [:]
-        meeting.endedAt = Date()
         pendingSave?.cancel()
         saveNow(notes: true, transcript: true)
+        // Each side's audio file starts when its first sound arrived, after the speech model loaded;
+        // playback and speaker separation line the files up with the transcript by these.
+        var offsets: [String: TimeInterval] = [:]
+        if prefs?.keepAudio == true {
+            for (speaker, pipeline) in pipelines where pipeline.hasReceivedAudio {
+                offsets[speaker.rawValue] = pipeline.transcriber.timeOffset
+            }
+        }
+        updateMeeting {
+            $0.endedAt = Date()
+            $0.audioOffsets = offsets
+        }
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
         phase = .done
@@ -278,7 +303,6 @@ final class RecordingSession {
         do {
             if notes { try store.saveNotes(self.notes, id: meeting.id) }
             if transcript { try store.saveTranscript(segments, id: meeting.id) }
-            try store.save(meeting)
             notesDirty = false
             transcriptDirty = false
         } catch {

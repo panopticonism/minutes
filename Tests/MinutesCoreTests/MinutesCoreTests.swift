@@ -23,13 +23,17 @@ private func sample(_ store: MeetingStore, title: String, hidden: Bool = false, 
     return m
 }
 
-private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any]) -> (text: String, isError: Bool, rpcError: String?) {
+/// A tool call over MCP. `rpcError` is a protocol error (unknown tool); `toolError` is a failed tool,
+/// reported in the result so the AI can read it.
+private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any])
+    -> (text: String, isError: Bool, rpcError: String?, toolError: String?) {
     let reply = server.handle(message: ["jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                         "params": ["name": tool, "arguments": args]])!
-    if let e = reply["error"] as? [String: Any] { return ("", true, e["message"] as? String) }
+    if let e = reply["error"] as? [String: Any] { return ("", true, e["message"] as? String, nil) }
     let r = reply["result"] as! [String: Any]
     let text = ((r["content"] as! [[String: Any]])[0]["text"] as! String)
-    return (text, r["isError"] as? Bool ?? false, nil)
+    let isError = r["isError"] as? Bool ?? false
+    return (text, isError, nil, isError ? text : nil)
 }
 
 @Suite struct StoreTests {
@@ -125,9 +129,9 @@ private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any]) ->
 
         // "latest" skips the newer, hidden meeting
         #expect(call(server, "get_meeting", ["id": "latest"]).text.contains("Roadmap"))
-        #expect(call(server, "get_meeting", ["id": secret.id]).rpcError?.contains("No meeting") == true)
+        #expect(call(server, "get_meeting", ["id": secret.id]).toolError?.contains("No meeting") == true)
         #expect(!call(server, "search_meetings", ["query": "budget"]).text.contains(secret.id))
-        #expect(call(server, "save_summary", ["id": secret.id, "summary": "x"]).rpcError != nil)
+        #expect(call(server, "save_summary", ["id": secret.id, "summary": "x"]).toolError != nil)
         #expect(store.summary(id: secret.id) == nil)
     }
 
@@ -152,7 +156,7 @@ private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any]) ->
         #expect(store.meeting(id: m.id)?.title == "Launch timing")
         #expect(store.transcript(id: m.id).count == 3)
         #expect(store.notes(id: m.id).contains("finance"))
-        #expect(call(server, "get_meeting", ["id": "../../etc"]).rpcError != nil)
+        #expect(call(server, "get_meeting", ["id": "../../etc"]).toolError != nil)
         #expect(call(server, "delete_meeting", ["id": m.id]).rpcError?.contains("Unknown tool") == true)
     }
 
@@ -166,7 +170,7 @@ private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any]) ->
         let server = MCPServer(store: store)
         let r = call(server, "list_meetings", ["from": "2026-03-01", "to": "2026-03-09"]).text
         #expect(r.contains(b.id) && !r.contains(a.id))
-        #expect(call(server, "list_meetings", ["from": "March"]).rpcError != nil)
+        #expect(call(server, "list_meetings", ["from": "March"]).toolError != nil)
     }
 }
 
@@ -236,9 +240,9 @@ private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any]) ->
         #expect(!call(server, "list_folders", [:]).text.contains("Personal"))
         #expect(!call(server, "list_meetings", [:]).text.contains("Doctor"))
         #expect(call(server, "search_meetings", ["query": "budget"]).text.contains("No meetings"))
-        #expect(call(server, "get_meeting", ["id": secret.id]).rpcError?.contains("No meeting") == true)
-        #expect(call(server, "read_folder", ["folder": "Personal"]).rpcError?.contains("No folder named") == true)
-        #expect(call(server, "save_summary", ["id": secret.id, "summary": "x"]).rpcError != nil)
+        #expect(call(server, "get_meeting", ["id": secret.id]).toolError?.contains("No meeting") == true)
+        #expect(call(server, "read_folder", ["folder": "Personal"]).toolError?.contains("No folder named") == true)
+        #expect(call(server, "save_summary", ["id": secret.id, "summary": "x"]).toolError != nil)
     }
 
     @Test func claudeCanWorkPerFolder() throws {
@@ -257,7 +261,7 @@ private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any]) ->
         let listed = call(server, "list_meetings", ["folder": "sales calls"]).text
         #expect(listed.contains(a.id) && !listed.contains(b.id))
         #expect(call(server, "list_meetings", ["folder": "Unfiled"]).text.contains(b.id))
-        #expect(call(server, "list_meetings", ["folder": "Nope"]).rpcError?.contains("No folder named") == true)
+        #expect(call(server, "list_meetings", ["folder": "Nope"]).toolError?.contains("No folder named") == true)
 
         let read = call(server, "read_folder", ["folder": "Sales calls"]).text
         #expect(read.contains("Acme wants a pilot"))
@@ -378,11 +382,11 @@ private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any]) ->
         #expect(turns[1].segmentIDs.count == 2)
         var m = Meeting(id: "2026-12-12-100000", title: "Sync", startedAt: Date())
         m.speakerNames = ["them": "Dana"]
-        let text = TranscriptFormatter.transcriptText(segs, names: m.speakerName)
+        let text = TranscriptFormatter.transcriptText(segs, names: m.speakerNamer(for: segs))
         #expect(text.contains("Dana: Hi."))
         #expect(text.contains("Speaker 2: Hello there. Shall we start?"))
         #expect(text.contains("Me: Yes."))
-        #expect(TranscriptFormatter.markdown(meeting: m, segments: segs, notes: "", summary: nil).contains("\"Dana\" is the other side"))
+        #expect(TranscriptFormatter.markdown(meeting: m, segments: segs, notes: "", summary: nil).contains("\"Dana\" is a voice on the other side"))
     }
 
     @Test func oldFilesStillLoad() throws {

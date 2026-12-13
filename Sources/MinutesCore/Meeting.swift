@@ -32,15 +32,19 @@ public struct Segment: Codable, Hashable, Sendable, Identifiable {
 }
 
 public enum Voices {
-    /// The name shown for a voice when the user hasn't named it.
-    public static func defaultName(_ key: String) -> String {
+    /// The name shown for a voice when the user hasn't named it. `keys` are the meeting's voices: once the
+    /// other side has more than one, its first voice is "Speaker 1" rather than "Them".
+    public static func defaultName(_ key: String, among keys: [String] = []) -> String {
         if key == "me" { return "Me" }
-        if key == "them" { return "Them" }
+        if key == "them" { return severalOthers(keys) ? "Speaker 1" : "Them" }
         if key.hasPrefix("them-"), let n = Int(key.dropFirst(5)) { return "Speaker \(n)" }
         return key
     }
 
     public static func speaker(of key: String) -> Speaker { key == "me" ? .me : .them }
+
+    /// Whether the other side was split into several voices (any "them-2", "them-3"…).
+    public static func severalOthers(_ keys: [String]) -> Bool { keys.contains { $0.hasPrefix("them-") } }
 
     /// Voice keys in a natural order: me, them, them-2, them-3…
     public static func sorted(_ keys: some Sequence<String>) -> [String] {
@@ -67,10 +71,14 @@ public struct Meeting: Codable, Hashable, Sendable, Identifiable {
     public var attendees: [String]
     /// The calendar event's identifier, if the title came from one.
     public var calendarEventID: String?
+    /// Where each side's kept audio starts on the meeting's clock, by speaker ("me", "them"): its file
+    /// begins this many seconds after `startedAt` (the speech model loads first). Missing means 0.
+    public var audioOffsets: [String: TimeInterval]
 
     public init(id: String, title: String, startedAt: Date, endedAt: Date? = nil, hiddenFromClaude: Bool = false,
                 locale: String? = nil, folderID: String? = nil, speakerNames: [String: String] = [:],
-                attendees: [String] = [], calendarEventID: String? = nil) {
+                attendees: [String] = [], calendarEventID: String? = nil, audioOffsets: [String: TimeInterval] = [:]) {
+        self.audioOffsets = audioOffsets
         self.speakerNames = speakerNames
         self.attendees = attendees
         self.calendarEventID = calendarEventID
@@ -85,14 +93,31 @@ public struct Meeting: Codable, Hashable, Sendable, Identifiable {
 
     public var duration: TimeInterval? { endedAt.map { $0.timeIntervalSince(startedAt) } }
 
-    /// What to call a voice: the user's name for it, or "Me" / "Them" / "Speaker 2".
-    public func speakerName(_ key: String) -> String {
+    /// What to call a voice: the user's name for it, or "Me" / "Them", or "Speaker 1", "Speaker 2"… when the
+    /// other side has several voices (`keys`: the voices in the transcript).
+    public func speakerName(_ key: String, among keys: [String] = []) -> String {
         let n = speakerNames[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return n.isEmpty ? Voices.defaultName(key) : n
+        return n.isEmpty ? Voices.defaultName(key, among: keys) : n
+    }
+
+    /// Names voices the way this transcript needs them.
+    public func speakerNamer(for segments: [Segment]) -> (String) -> String {
+        let keys = Array(Set(segments.map(\.voiceKey)))
+        return { [self] key in speakerName(key, among: keys) }
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, startedAt, endedAt, hiddenFromClaude, locale, folderID, speakerNames, attendees, calendarEventID
+        case id, title, startedAt, endedAt, hiddenFromClaude, locale, folderID, speakerNames, attendees, calendarEventID, audioOffsets
+    }
+
+    /// Seconds into a side's audio file for a moment on the meeting's clock (negative: before the file starts).
+    public func audioTime(_ meetingTime: TimeInterval, speaker: Speaker) -> TimeInterval {
+        meetingTime - (audioOffsets[speaker.rawValue] ?? 0)
+    }
+
+    /// The meeting's clock for a moment in a side's audio file.
+    public func meetingTime(_ audioTime: TimeInterval, speaker: Speaker) -> TimeInterval {
+        audioTime + (audioOffsets[speaker.rawValue] ?? 0)
     }
 
     public init(from decoder: Decoder) throws {
@@ -107,6 +132,7 @@ public struct Meeting: Codable, Hashable, Sendable, Identifiable {
         speakerNames = try c.decodeIfPresent([String: String].self, forKey: .speakerNames) ?? [:]
         attendees = try c.decodeIfPresent([String].self, forKey: .attendees) ?? []
         calendarEventID = try c.decodeIfPresent(String.self, forKey: .calendarEventID)
+        audioOffsets = try c.decodeIfPresent([String: TimeInterval].self, forKey: .audioOffsets) ?? [:]
     }
 }
 
@@ -168,6 +194,11 @@ public struct SpeakerTurn: Sendable, Equatable {
         self.start = start
         self.end = end
         self.speaker = speaker
+    }
+
+    /// The same turn, moved by `seconds` (from an audio file's clock to the meeting's).
+    public func shifted(by seconds: TimeInterval) -> SpeakerTurn {
+        SpeakerTurn(start: start + seconds, end: end + seconds, speaker: speaker)
     }
 }
 

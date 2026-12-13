@@ -64,7 +64,7 @@ The app is ad-hoc signed. macOS ties permissions to the signature, so after a re
 
 **Afterwards:** in the transcript, click a speaker label to say who said a line, add a speaker or rename one ("Them" → "Dana"); the pencil (or right-click → *Edit Words*) fixes a line's words. The player has a speed menu (0.75×–2×).
 
-**Several people on the other side:** after a meeting, Minutes listens to the saved audio of the other side and labels each line Them, Speaker 2, Speaker 3… (a "Finding speakers…" note shows while it works). Rename them from a speaker label. *Find Speakers* in a meeting's ⋯ menu does the same for older meetings, and *Settings → Recording* can turn it off. It needs the audio, so it doesn't run when *Keep audio recordings* is off.
+**Several people on the other side:** after a meeting, Minutes listens to the saved audio of the other side and labels each line Speaker 1, Speaker 2, Speaker 3… (a "Finding speakers…" note shows while it works). Rename them from a speaker label. *Find Speakers* in a meeting's ⋯ menu does the same for older meetings, and *Settings → Recording* can turn it off. It needs the audio, so it doesn't run when *Keep audio recordings* is off.
 
 **Words and names:** *Settings → Recording → Words and names* takes one term per line. Apple's on-device model ignores custom-word hints, so Minutes corrects the text afterwards: close mishearings that aren't real words ("Kubernet's" → "Kubernetes") are fixed by sound, and `heard -> meant` lines fix exact phrases. Invited people's names are added automatically. Lists made later can be applied to a meeting with *Fix Words in Transcript* in its ⋯ menu.
 

@@ -12,12 +12,14 @@ import Foundation
 public final class MCPServer {
     public static let modernVersion = "2026-07-28"
     public static let legacyVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-    public static let version = "0.2.0"
+    /// The app's version (the server ships inside Minutes.app); "dev" when run outside the bundle.
+    public static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
 
     public static let instructions = """
     Minutes holds the user's recorded meetings, transcribed on their Mac. In transcripts, "Me" is the user \
-    (their microphone) and "Them" is everyone else (audio the computer played), so remote participants are not \
-    told apart. Timestamps count from the start of the meeting. The user files meetings into folders by type \
+    (their microphone) and everyone else comes from the computer's audio: "Them", or "Speaker 1", "Speaker 2"… \
+    when Minutes told several people apart, or the names the user gave them. Each meeting lists its speakers. \
+    Timestamps count from the start of the meeting. The user files meetings into folders by type \
     (for example "Sales calls" or "1:1s"); list_folders shows them. Use list_meetings or search_meetings to find a \
     meeting, then get_meeting to read it. For questions about a whole folder, use read_folder (summaries first; \
     add transcripts when the answer needs detail), or search_meetings with the folder argument. Quote the \
@@ -88,14 +90,13 @@ public final class MCPServer {
         case "tools/call":
             let name = params["name"] as? String ?? ""
             let args = params["arguments"] as? [String: Any] ?? [:]
-            do {
-                let out = try call(name, args)
-                result = ["content": [["type": "text", "text": out.text]], "isError": out.isError]
-            } catch let e as ToolError {
-                return error(id: id, code: -32602, message: e.message)
-            } catch {
-                return self.error(id: id, code: -32603, message: "Internal error: \(error.localizedDescription)")
+            // An unknown tool is a protocol error. Everything else that goes wrong (a missing argument, a meeting
+            // that isn't there) is a tool result with isError, so the AI reads it and can correct itself.
+            guard Self.tools.contains(where: { $0["name"] as? String == name }) else {
+                return error(id: id, code: -32602, message: "Unknown tool: \(name)")
             }
+            let out = callTool(name, arguments: args)
+            result = ["content": [["type": "text", "text": out.text]], "isError": out.isError]
         default:
             return error(id: id, code: -32601, message: "Method not found: \(method)")
         }

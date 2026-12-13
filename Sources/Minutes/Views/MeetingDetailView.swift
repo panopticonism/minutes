@@ -192,7 +192,7 @@ struct MeetingDetailView: View {
         notes = model.store.notes(id: meetingID)
         segments = model.store.transcript(id: meetingID)
         summary = model.store.summary(id: meetingID)
-        player = MeetingPlayer(store: model.store, meetingID: meetingID)
+        player = meeting.flatMap { MeetingPlayer(store: model.store, meeting: $0) }
         tab = summary != nil ? .summary : (segments.isEmpty && !notes.isEmpty ? .notes : .transcript)
     }
 
@@ -250,7 +250,9 @@ struct MeetingDetailView: View {
 
     private var transcriptEditing: TranscriptEditing {
         TranscriptEditing(
-            names: { [meeting] key in meeting?.speakerName(key) ?? Voices.defaultName(key) },
+            names: { [meeting, keys = segments.map(\.voiceKey)] key in
+                meeting?.speakerName(key, among: keys) ?? Voices.defaultName(key, among: keys)
+            },
             voices: Voices.sorted(segments.map(\.voiceKey) + ["me", "them"]),
             setText: { turn, text in editTurn(turn, text) },
             setVoice: { turn, key in setVoice(turn, key) },
@@ -414,7 +416,8 @@ struct TranscriptList: View {
     var body: some View {
         let turns = TranscriptFormatter.turns(segments)
         let liveLines = Speaker.allCases.compactMap { s in live[s].flatMap { $0.isEmpty ? nil : (s, $0) } }
-        let name = editing?.names ?? Voices.defaultName
+        let keys = segments.map(\.voiceKey)
+        let name = editing?.names ?? { Voices.defaultName($0, among: keys) }
         if turns.isEmpty && liveLines.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("No speech yet")
@@ -574,7 +577,7 @@ struct TurnView: View {
             }
             Button("Cancel", role: .cancel) { renaming = nil }
         } message: {
-            Text("Changes the name everywhere in this meeting. Leave it empty to go back to “\(renaming.map(Voices.defaultName) ?? "")”.")
+            Text("Changes the name everywhere in this meeting. Leave it empty to go back to “\(renaming.map { Voices.defaultName($0, among: editing?.voices ?? []) } ?? "")”.")
         }
     }
 
@@ -592,7 +595,7 @@ struct TurnView: View {
         }
         Divider()
         Button("Rename “\(name)”") {
-            newName = editing.names(voice) == Voices.defaultName(voice) ? "" : editing.names(voice)
+            newName = editing.names(voice) == Voices.defaultName(voice, among: editing.voices) ? "" : editing.names(voice)
             renaming = voice
         }
     }

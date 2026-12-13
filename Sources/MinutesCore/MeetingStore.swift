@@ -98,6 +98,17 @@ public final class MeetingStore: @unchecked Sendable {
         try write(data, to: folder(for: meeting.id).appendingPathComponent("meeting.json"))
     }
 
+    /// Changes a meeting as it is on disk right now and saves it, so edits made elsewhere in the meantime
+    /// (the AI renaming it over MCP, the app filing it) aren't overwritten by an older copy. Returns the result.
+    @discardableResult
+    public func updateMeeting(id: String, _ change: (inout Meeting) -> Void) throws -> Meeting {
+        _ = try folder(for: id) // an invalid id says so, rather than "not found"
+        guard var m = meeting(id: id) else { throw StoreError.notFound(id) }
+        change(&m)
+        try save(m)
+        return m
+    }
+
     /// Moves the meeting's folder to the Trash (recoverable), never a hard delete.
     public func trash(id: String) throws {
         try fm.trashItem(at: folder(for: id), resultingItemURL: nil)
@@ -214,10 +225,8 @@ public final class MeetingStore: @unchecked Sendable {
     }
 
     public func move(meetingID: String, toFolder folderID: String?) throws {
-        guard var m = meeting(id: meetingID) else { throw StoreError.invalidID(meetingID) }
         if let folderID, meetingFolder(id: folderID) == nil { throw FolderError.notFound }
-        m.folderID = folderID
-        try save(m)
+        try updateMeeting(id: meetingID) { $0.folderID = folderID }
     }
 
     /// True when the AI must not see the meeting: hidden itself, or filed in a hidden folder.
@@ -279,8 +288,10 @@ public final class MeetingStore: @unchecked Sendable {
             for line in notes(id: m.id).split(separator: "\n") where matches(String(line)) {
                 hits.append(Hit(place: .notes, snippet: String(line)))
             }
-            for seg in transcript(id: m.id) where matches(seg.text) {
-                hits.append(Hit(place: .transcript, speaker: seg.speaker, who: m.speakerName(seg.voiceKey), time: seg.start, snippet: seg.text))
+            let segments = transcript(id: m.id)
+            let name = m.speakerNamer(for: segments)
+            for seg in segments where matches(seg.text) {
+                hits.append(Hit(place: .transcript, speaker: seg.speaker, who: name(seg.voiceKey), time: seg.start, snippet: seg.text))
             }
             if !hits.isEmpty { results.append(SearchResult(meeting: m, hits: Array(hits.prefix(maxHitsPerMeeting)))) }
         }
@@ -325,12 +336,14 @@ public enum FolderError: LocalizedError, Equatable {
     }
 }
 
-public enum StoreError: LocalizedError {
+public enum StoreError: LocalizedError, Equatable {
     case invalidID(String)
+    case notFound(String)
 
     public var errorDescription: String? {
         switch self {
         case .invalidID(let id): "“\(id)” is not a valid meeting id."
+        case .notFound(let id): "The meeting “\(id)” no longer exists."
         }
     }
 }

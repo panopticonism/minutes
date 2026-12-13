@@ -188,7 +188,7 @@ private struct EngineSettings: View {
             localModels = try await LocalServerEngine.models(baseURL: localURL)
             localStatus = localModels.isEmpty ? "The server is running but has no models." : nil
             if localModel.isEmpty, let first = localModels.first { localModel = first }
-        } catch let e as ChatEngineError {
+        } catch let e as AgentError {
             localStatus = e.message
         } catch {
             localStatus = "No model server answered at \(localURL)."

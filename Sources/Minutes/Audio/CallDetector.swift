@@ -1,5 +1,6 @@
 import AppKit
 import CoreAudio
+import MinutesCore
 import Observation
 
 /// Notices when a call starts and ends: a known call app (or a browser, for Meet and the like) starts or
@@ -8,7 +9,7 @@ import Observation
 @MainActor
 @Observable
 final class CallDetector {
-    struct Call: Equatable {
+    struct Call: Equatable, Sendable {
         var bundleID: String
         var appName: String
     }
@@ -19,9 +20,7 @@ final class CallDetector {
     @ObservationIgnored var onEnd: ((Call) -> Void)?
 
     @ObservationIgnored private var timer: Timer?
-    @ObservationIgnored private var seen = 0
-    @ObservationIgnored private var missed = 0
-    @ObservationIgnored private var candidate: Call?
+    @ObservationIgnored private var tracker = CallTracker<Call>()
 
     func start() {
         guard timer == nil else { return }
@@ -36,34 +35,12 @@ final class CallDetector {
     }
 
     private func poll() {
-        guard CallPrefs.mode != .off else {
-            if let c = current { current = nil; onEnd?(c) }
-            return
-        }
-        let found = Self.callsUsingMicrophone().first
-        if let found {
-            missed = 0
-            if current == nil {
-                // Two polls in a row (about 4 s) before calling it a call: brief mic checks don't count.
-                seen = candidate == found ? seen + 1 : 1
-                candidate = found
-                if seen >= 2 {
-                    current = found
-                    onStart?(found)
-                }
-            }
-        } else {
-            seen = 0
-            candidate = nil
-            if let c = current {
-                // About 8 s without the mic before calling it over, so a brief mute-and-rejoin doesn't end it.
-                missed += 1
-                if missed >= 4 {
-                    current = nil
-                    missed = 0
-                    onEnd?(c)
-                }
-            }
+        let change = CallPrefs.mode == .off ? tracker.reset() : tracker.observe(Self.callsUsingMicrophone().first)
+        current = tracker.current
+        switch change {
+        case .started(let c)?: onStart?(c)
+        case .ended(let c)?: onEnd?(c)
+        case nil: break
         }
     }
 

@@ -45,7 +45,7 @@ enum ChatPrefs {
     static let localURL = "chatLocalURL"
     static let localModel = "chatLocalModel"
     static let customCommand = "chatCustomCommand"
-    static let defaultLocalURL = "http://localhost:11434/v1"
+    static let defaultLocalURL = LocalAddress.example
 
     static var selectedEngine: EngineKind {
         EngineKind(rawValue: UserDefaults.standard.string(forKey: engine) ?? "") ?? .claudeCode
@@ -54,20 +54,6 @@ enum ChatPrefs {
     static func string(_ key: String) -> String {
         (UserDefaults.standard.string(forKey: key) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
-}
-
-enum AgentEvent {
-    /// More answer text, streamed.
-    case text(String)
-    /// The answer so far, replaced (engines that send whole parts, or the final clean answer).
-    case answer(String)
-    /// Something the agent did, like "Read folder “Sales calls”".
-    case step(String)
-}
-
-struct ChatEngineError: LocalizedError {
-    var message: String
-    var errorDescription: String? { message }
 }
 
 protocol ChatEngine {
@@ -142,7 +128,8 @@ enum CLILocator {
         // Last resort: ask a login shell, which knows the user's own PATH.
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        p.arguments = ["-lc", "command -v -- \(name.replacingOccurrences(of: "'", with: ""))"]
+        // The name goes in as an argument ($1), never as part of the command, so it can't run anything.
+        p.arguments = ["-lc", "command -v -- \"$1\"", "zsh", name]
         let out = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
@@ -195,7 +182,7 @@ enum ProcessLines {
         try Task.checkCancellation()
         if p.terminationStatus != 0 {
             let tail = errBuffer.text.split(whereSeparator: \.isNewline).suffix(4).joined(separator: "\n")
-            throw ChatEngineError(message: "\(exe.lastPathComponent) stopped with an error (\(p.terminationStatus)).\(tail.isEmpty ? "" : "\n\(tail)")")
+            throw AgentError("\(exe.lastPathComponent) stopped with an error (\(p.terminationStatus)).\(tail.isEmpty ? "" : "\n\(tail)")")
         }
     }
 
@@ -205,11 +192,6 @@ enum ProcessLines {
         func append(_ d: Data) { lock.lock(); if data.count < 64_000 { data.append(d) }; lock.unlock() }
         var text: String { lock.lock(); defer { lock.unlock() }; return String(decoding: data, as: UTF8.self) }
     }
-}
-
-private func json(_ line: String) -> [String: Any]? {
-    guard let d = line.data(using: .utf8) else { return nil }
-    return (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
 }
 
 // MARK: - Claude Code (headless, your subscription)
@@ -222,7 +204,7 @@ struct ClaudeCodeEngine: ChatEngine {
 
     init(store: MeetingStore, model: String) throws {
         guard let exe = CLILocator.find("claude") else {
-            throw ChatEngineError(message: "Claude Code isn't installed. Install it from claude.com/claude-code, or pick another engine.")
+            throw AgentError("Claude Code isn't installed. Install it from claude.com/claude-code, or pick another engine.")
         }
         self.exe = exe
         self.store = store
@@ -238,7 +220,9 @@ struct ClaudeCodeEngine: ChatEngine {
                         "env": ["MINUTES_DATA_DIR": store.root.path],
                     ]]]
                     let configJSON = String(decoding: try JSONSerialization.data(withJSONObject: config), as: UTF8.self)
-                    var args = ["-p", prompt,
+                    // The prompt (question and earlier answers) goes in on stdin, not the command line, where
+                    // other accounts on this Mac could read it in the process list.
+                    var args = ["-p",
                                 "--system-prompt", ChatPrompt.system,
                                 "--mcp-config", configJSON, "--strict-mcp-config",
                                 "--tools", "", // no shell, files or web: only the Minutes tools
@@ -248,31 +232,16 @@ struct ClaudeCodeEngine: ChatEngine {
                                 "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
                     if !model.isEmpty { args += ["--model", model] }
                     var finished = false
-                    try await ProcessLines.run(exe, args, cwd: try ChatEngines.workDir(store), env: ChatEngines.environment(store)) { line in
-                        guard let d = json(line), let type = d["type"] as? String else { return }
-                        switch type {
-                        case "stream_event":
-                            if let e = d["event"] as? [String: Any], e["type"] as? String == "content_block_delta",
-                               let delta = e["delta"] as? [String: Any], delta["type"] as? String == "text_delta",
-                               let t = delta["text"] as? String {
-                                cont.yield(.text(t))
-                            }
-                        case "assistant":
-                            let blocks = (d["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
-                            for b in blocks where b["type"] as? String == "tool_use" {
-                                cont.yield(.step(ChatEngines.describe(b["name"] as? String ?? "", b["input"] as? [String: Any] ?? [:])))
-                            }
-                        case "result":
+                    try await ProcessLines.run(exe, args, cwd: try ChatEngines.workDir(store), env: ChatEngines.environment(store),
+                                               stdin: prompt) { line in
+                        switch ClaudeCodeOutput.parse(line) {
+                        case .events(let events): events.forEach { cont.yield($0) }
+                        case .result(let result):
                             finished = true
-                            let result = d["result"] as? String ?? ""
-                            if d["is_error"] as? Bool == true {
-                                throw ChatEngineError(message: result.isEmpty ? "Claude Code returned an error." : result)
-                            }
-                            cont.yield(.answer(result))
-                        default: break
+                            cont.yield(.answer(try result.get()))
                         }
                     }
-                    if !finished { throw ChatEngineError(message: "Claude Code stopped without an answer.") }
+                    if !finished { throw AgentError("Claude Code stopped without an answer.") }
                     cont.finish()
                 } catch {
                     cont.finish(throwing: error)
@@ -293,7 +262,7 @@ struct OpencodeEngine: ChatEngine {
 
     init(store: MeetingStore, model: String) throws {
         guard let exe = CLILocator.find("opencode") else {
-            throw ChatEngineError(message: "opencode isn't installed. Install it from opencode.ai, or pick another engine.")
+            throw AgentError("opencode isn't installed. Install it from opencode.ai, or pick another engine.")
         }
         self.exe = exe
         self.store = store
@@ -327,30 +296,12 @@ struct OpencodeEngine: ChatEngine {
                     args.append(ChatPrompt.system + "\n\n" + prompt)
                     var answer = ""
                     try await ProcessLines.run(exe, args, cwd: try ChatEngines.workDir(store), env: env) { line in
-                        guard let d = json(line), let type = d["type"] as? String else { return }
-                        let part = d["part"] as? [String: Any] ?? [:]
-                        switch type {
-                        case "text":
-                            if let t = part["text"] as? String, !t.isEmpty {
-                                answer = t
-                                cont.yield(.answer(t))
-                            }
-                        case "tool_use":
-                            let state = part["state"] as? [String: Any] ?? [:]
-                            let calls = ((state["metadata"] as? [String: Any])?["metadata"] as? [String: Any])?["toolCalls"] as? [[String: Any]]
-                            if let calls, !calls.isEmpty {
-                                for c in calls { cont.yield(.step(ChatEngines.describe(c["tool"] as? String ?? "", [:]))) }
-                            } else if let tool = part["tool"] as? String, tool != "execute" { // "execute" wraps calls listed above
-                                cont.yield(.step(ChatEngines.describe(tool, state["input"] as? [String: Any] ?? [:])))
-                            }
-                        case "error":
-                            let msg = ((d["error"] as? [String: Any])?["data"] as? [String: Any])?["message"] as? String
-                                ?? (d["error"] as? [String: Any])?["message"] as? String ?? "opencode returned an error."
-                            throw ChatEngineError(message: msg)
-                        default: break
+                        for event in try OpencodeOutput.parse(line) {
+                            if case .answer(let t) = event { answer = t }
+                            cont.yield(event)
                         }
                     }
-                    if answer.isEmpty { throw ChatEngineError(message: "opencode stopped without an answer.") }
+                    if answer.isEmpty { throw AgentError("opencode stopped without an answer.") }
                     cont.finish()
                 } catch {
                     cont.finish(throwing: error)
@@ -371,12 +322,12 @@ struct CustomCommandEngine: ChatEngine {
     let store: MeetingStore
 
     init(store: MeetingStore, template: String) throws {
-        let words = CustomCommandEngine.split(template)
+        let words = CommandLineWords.split(template)
         guard let first = words.first else {
-            throw ChatEngineError(message: "Set a command under Settings → AI first, for example: codex exec --skip-git-repo-check {prompt}")
+            throw AgentError("Set a command under Settings → AI first, for example: codex exec --skip-git-repo-check {prompt}")
         }
         guard let exe = CLILocator.find(first) else {
-            throw ChatEngineError(message: "Couldn't find “\(first)”. Check the command under Settings → AI.")
+            throw AgentError("Couldn't find “\(first)”. Check the command under Settings → AI.")
         }
         self.name = exe.lastPathComponent
         self.exe = exe
@@ -398,7 +349,7 @@ struct CustomCommandEngine: ChatEngine {
                         cont.yield(.answer(answer))
                     }
                     if answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        throw ChatEngineError(message: "\(name) printed nothing.")
+                        throw AgentError("\(name) printed nothing.")
                     }
                     cont.finish()
                 } catch {
@@ -407,24 +358,6 @@ struct CustomCommandEngine: ChatEngine {
             }
             cont.onTermination = { _ in task.cancel() }
         }
-    }
-
-    /// Splits a command line into words, honouring '…' and "…" quotes. No other shell features.
-    static func split(_ s: String) -> [String] {
-        var words: [String] = [], cur = "", quote: Character?, inWord = false
-        for ch in s {
-            if let q = quote {
-                if ch == q { quote = nil } else { cur.append(ch) }
-            } else if ch == "'" || ch == "\"" {
-                quote = ch; inWord = true
-            } else if ch.isWhitespace {
-                if inWord { words.append(cur); cur = ""; inWord = false }
-            } else {
-                cur.append(ch); inWord = true
-            }
-        }
-        if inWord { words.append(cur) }
-        return words
     }
 }
 
@@ -437,36 +370,32 @@ struct LocalServerEngine: ChatEngine {
     let store: MeetingStore
 
     init(store: MeetingStore, baseURL: String, model: String) throws {
-        base = try LocalServerEngine.validated(baseURL)
+        base = try LocalAddress.validated(baseURL)
         guard !model.isEmpty else {
-            throw ChatEngineError(message: "Pick a model for the local server under Settings → AI.")
+            throw AgentError("Pick a model for the local server under Settings → AI.")
         }
         self.model = model
         self.name = model
         self.store = store
     }
 
-    /// Only addresses on this Mac are allowed: the whole point is that nothing leaves it.
-    static func validated(_ s: String) throws -> URL {
-        guard let url = URL(string: s.trimmingCharacters(in: .whitespaces)), let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https", let host = url.host?.lowercased() else {
-            throw ChatEngineError(message: "The local server address isn't a valid URL, e.g. \(ChatPrefs.defaultLocalURL).")
-        }
-        guard ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) || host.hasSuffix(".localhost") else {
-            throw ChatEngineError(message: "Minutes only talks to a model server on this Mac (localhost). “\(host)” isn't allowed.")
-        }
-        return url
-    }
-
     private static var session: URLSession {
         let c = URLSessionConfiguration.ephemeral // no cookies, cache or credentials kept
         c.timeoutIntervalForRequest = 600
         c.connectionProxyDictionary = [:]
-        return URLSession(configuration: c)
+        return URLSession(configuration: c, delegate: StayOnThisMac(), delegateQueue: nil)
+    }
+
+    /// Refuses any redirect away from this Mac, so a local server can't send the meeting text elsewhere.
+    private final class StayOnThisMac: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? {
+            request.url?.host.map(LocalAddress.isThisMac) == true ? request : nil
+        }
     }
 
     static func models(baseURL: String) async throws -> [String] {
-        let base = try validated(baseURL)
+        let base = try LocalAddress.validated(baseURL)
         let (data, _) = try await session.data(from: base.appendingPathComponent("models"))
         let list = ((try JSONSerialization.jsonObject(with: data)) as? [String: Any])?["data"] as? [[String: Any]] ?? []
         return list.compactMap { $0["id"] as? String }.sorted()
@@ -499,19 +428,19 @@ struct LocalServerEngine: ChatEngine {
                         ])
                         let (data, resp) = try await Self.session.data(for: req)
                         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-                            throw ChatEngineError(message: "The local server sent something that isn't JSON.")
+                            throw AgentError("The local server sent something that isn't JSON.")
                         }
                         if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
                             let msg = (obj["error"] as? [String: Any])?["message"] as? String ?? obj["error"] as? String
-                            throw ChatEngineError(message: "The local server refused (\(http.statusCode)). \(msg ?? "")")
+                            throw AgentError("The local server refused (\(http.statusCode)). \(msg ?? "")")
                         }
                         guard let message = ((obj["choices"] as? [[String: Any]])?.first)?["message"] as? [String: Any] else {
-                            throw ChatEngineError(message: "The local server's answer had no message.")
+                            throw AgentError("The local server's answer had no message.")
                         }
                         let calls = message["tool_calls"] as? [[String: Any]] ?? []
                         if calls.isEmpty {
                             let text = (message["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                            if text.isEmpty { throw ChatEngineError(message: "The model answered with nothing.") }
+                            if text.isEmpty { throw AgentError("The model answered with nothing.") }
                             cont.yield(.answer(text))
                             cont.finish()
                             return
@@ -532,9 +461,9 @@ struct LocalServerEngine: ChatEngine {
                             messages.append(toolMessage)
                         }
                     }
-                    throw ChatEngineError(message: "The model kept calling tools without answering. Try a more specific question.")
+                    throw AgentError("The model kept calling tools without answering. Try a more specific question.")
                 } catch let e as URLError where e.code == .cannotConnectToHost || e.code == .cannotFindHost {
-                    cont.finish(throwing: ChatEngineError(message: "No model server is running at \(base.absoluteString). Start Ollama or LM Studio's server."))
+                    cont.finish(throwing: AgentError("No model server is running at \(base.absoluteString). Start Ollama or LM Studio's server."))
                 } catch {
                     cont.finish(throwing: error)
                 }
