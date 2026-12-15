@@ -74,11 +74,15 @@ public struct Meeting: Codable, Hashable, Sendable, Identifiable {
     /// Where each side's kept audio starts on the meeting's clock, by speaker ("me", "them"): its file
     /// begins this many seconds after `startedAt` (the speech model loads first). Missing means 0.
     public var audioOffsets: [String: TimeInterval]
+    /// Seconds the recording was paused. Not part of the meeting's length.
+    public var pausedFor: TimeInterval
 
     public init(id: String, title: String, startedAt: Date, endedAt: Date? = nil, hiddenFromClaude: Bool = false,
                 locale: String? = nil, folderID: String? = nil, speakerNames: [String: String] = [:],
-                attendees: [String] = [], calendarEventID: String? = nil, audioOffsets: [String: TimeInterval] = [:]) {
+                attendees: [String] = [], calendarEventID: String? = nil, audioOffsets: [String: TimeInterval] = [:],
+                pausedFor: TimeInterval = 0) {
         self.audioOffsets = audioOffsets
+        self.pausedFor = pausedFor
         self.speakerNames = speakerNames
         self.attendees = attendees
         self.calendarEventID = calendarEventID
@@ -91,7 +95,8 @@ public struct Meeting: Codable, Hashable, Sendable, Identifiable {
         self.folderID = folderID
     }
 
-    public var duration: TimeInterval? { endedAt.map { $0.timeIntervalSince(startedAt) } }
+    /// How long was recorded: start to end, less any time paused.
+    public var duration: TimeInterval? { endedAt.map { max(0, $0.timeIntervalSince(startedAt) - pausedFor) } }
 
     /// What to call a voice: the user's name for it, or "Me" / "Them", or "Speaker 1", "Speaker 2"… when the
     /// other side has several voices (`keys`: the voices in the transcript).
@@ -107,7 +112,7 @@ public struct Meeting: Codable, Hashable, Sendable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, startedAt, endedAt, hiddenFromClaude, locale, folderID, speakerNames, attendees, calendarEventID, audioOffsets
+        case id, title, startedAt, endedAt, hiddenFromClaude, locale, folderID, speakerNames, attendees, calendarEventID, audioOffsets, pausedFor
     }
 
     /// Seconds into a side's audio file for a moment on the meeting's clock (negative: before the file starts).
@@ -133,6 +138,7 @@ public struct Meeting: Codable, Hashable, Sendable, Identifiable {
         attendees = try c.decodeIfPresent([String].self, forKey: .attendees) ?? []
         calendarEventID = try c.decodeIfPresent(String.self, forKey: .calendarEventID)
         audioOffsets = try c.decodeIfPresent([String: TimeInterval].self, forKey: .audioOffsets) ?? [:]
+        pausedFor = try c.decodeIfPresent(TimeInterval.self, forKey: .pausedFor) ?? 0
     }
 }
 

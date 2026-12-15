@@ -128,9 +128,18 @@ final class RecordingSession {
     }
 
     func start(prefs: RecordingPrefs) async throws {
+        // Ask for access first: macOS waits for the user's answer, which mustn't count as meeting time.
+        phase = .preparing("Checking access…")
+        _ = await AVAudioApplication.requestRecordPermission()
+        _ = await SystemAudioPermission.request()
         phase = .preparing("Loading the on-device speech model…")
         let locale = try await LiveTranscriber.prepare(locale: prefs.locale)
-        meeting = try store.updateMeeting(id: meeting.id) { $0.locale = locale.identifier(.bcp47) }
+        // The meeting's clock starts now, just before audio does, so its length and timestamps leave out
+        // permission prompts and model loading.
+        meeting = try store.updateMeeting(id: meeting.id) {
+            $0.locale = locale.identifier(.bcp47)
+            $0.startedAt = Date()
+        }
 
         phase = .preparing("Starting audio…")
         activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
@@ -247,6 +256,7 @@ final class RecordingSession {
         updateMeeting {
             $0.endedAt = Date()
             $0.audioOffsets = offsets
+            $0.pausedFor = pausedTotal
         }
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil

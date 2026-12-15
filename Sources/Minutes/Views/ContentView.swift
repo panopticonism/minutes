@@ -78,9 +78,7 @@ struct RecordButton: View {
         Button {
             model.toggleRecording()
         } label: {
-            if model.isStarting {
-                Label("Starting…", systemImage: "hourglass")
-            } else if model.isRecording {
+            if model.isRecording || model.isStarting {
                 Label("Stop", systemImage: "stop.fill")
             } else {
                 Label("Record", systemImage: "record.circle")
@@ -88,7 +86,7 @@ struct RecordButton: View {
         }
         .labelStyle(.titleAndIcon)
         .tint(model.isRecording ? Palette.vermilion : Palette.accent)
-        .disabled(model.isStarting || model.recording?.phase == .finishing)
+        .disabled(model.recording?.phase == .finishing)
         .help(model.isRecording ? "Stop recording (⇧⌘R)" : "Record a meeting (⇧⌘R)")
     }
 }

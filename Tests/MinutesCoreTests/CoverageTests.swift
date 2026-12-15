@@ -379,3 +379,18 @@ private func isError(_ reply: [String: Any]) -> Bool { (reply["result"] as? [Str
         #expect(s.search("budget", includeHidden: false).first?.hits.first?.who == "Speaker 1")
     }
 }
+
+@Suite struct PausedLengthTests {
+    @Test func pausedTimeIsNotPartOfTheLength() throws {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        var m = Meeting(id: "a", title: "t", startedAt: start, endedAt: start.addingTimeInterval(3600), pausedFor: 3540)
+        #expect(m.duration == 60)
+        #expect(TranscriptFormatter.duration(m.duration!) == "1 min")
+        m.pausedFor = 0
+        #expect(m.duration == 3600)
+        let old = #"{"id":"a","title":"t","startedAt":"2026-01-01T10:00:00Z","endedAt":"2026-01-01T10:30:00Z"}"#
+        let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601
+        #expect(try d.decode(Meeting.self, from: Data(old.utf8)).duration == 1800)
+        #expect(TranscriptFormatter.dateLine(m, short: true).count < TranscriptFormatter.dateLine(m).count)
+    }
+}

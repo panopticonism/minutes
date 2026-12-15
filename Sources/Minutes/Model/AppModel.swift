@@ -260,7 +260,7 @@ final class AppModel {
 
     func toggleRecording() {
         Task {
-            if isRecording { await stopRecording() } else { await startRecording() }
+            if isRecording || isStarting { await stopRecording() } else { await startRecording() }
         }
     }
 
@@ -302,11 +302,12 @@ final class AppModel {
     }
 
     func stopRecording() async {
-        guard let session = recording else { return }
+        // Pressed while the speech model loads: stop as soon as the recording has started.
         guard !isStarting else {
             stopRequested = true
             return
         }
+        guard let session = recording else { return }
         await session.stop()
         recording = nil
         reload()

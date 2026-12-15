@@ -57,7 +57,6 @@ struct MinutesApp: App {
             CommandGroup(after: .newItem) {
                 Button(model.isRecording ? "Stop Recording" : "Start Recording") { model.toggleRecording() }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
-                    .disabled(model.isStarting)
                 Button(model.recording?.isPaused == true ? "Resume Recording" : "Pause Recording") {
                     Task { await model.recording?.togglePause() }
                 }
@@ -173,7 +172,6 @@ struct MenuBarMenu: View {
             model.toggleRecording()
         }
         .keyboardShortcut("r", modifiers: GlobalKeys.isEnabled ? [.control, .option] : [.command, .shift])
-        .disabled(model.isStarting)
         if let session = model.recording, session.phase == .recording {
             Button(session.isPaused ? "Resume Recording" : "Pause Recording") { Task { await session.togglePause() } }
                 .keyboardShortcut("p", modifiers: GlobalKeys.isEnabled ? [.control, .option] : [.command, .shift])

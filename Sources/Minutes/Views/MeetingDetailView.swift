@@ -13,6 +13,7 @@ struct MeetingDetailView: View {
 
     @State private var tab: Tab = .transcript
     @State private var title = ""
+    @FocusState private var titleFocused: Bool
     @State private var storedTitle = ""
     @State private var notes = ""
     @State private var segments: [Segment] = []
@@ -67,6 +68,8 @@ struct MeetingDetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 12) {
                 TextField("Title", text: $title)
+                    .focused($titleFocused)
+                    .onAppear { DispatchQueue.main.async { titleFocused = false } }
                     .textFieldStyle(.plain)
                     .font(.system(size: 24, weight: .semibold))
                     .foregroundStyle(Palette.ink)
@@ -84,7 +87,11 @@ struct MeetingDetailView: View {
                     .fixedSize()
                     .help("Move to another folder")
                     Text("·")
-                    Text(TranscriptFormatter.dateLine(meeting)).truncationMode(.middle)
+                    ViewThatFits(in: .horizontal) {
+                        Text(TranscriptFormatter.dateLine(meeting))
+                        Text(TranscriptFormatter.dateLine(meeting, short: true))
+                        Text(TranscriptFormatter.dateLine(meeting, short: true)).truncationMode(.tail)
+                    }
                 }
                 if model.findingSpeakers.contains(meetingID) {
                     Text("·")

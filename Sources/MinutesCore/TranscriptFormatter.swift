@@ -57,9 +57,9 @@ public enum TranscriptFormatter {
         segments.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count }
     }
 
-    public static func dateLine(_ meeting: Meeting) -> String {
+    public static func dateLine(_ meeting: Meeting, short: Bool = false) -> String {
         let f = DateFormatter()
-        f.dateStyle = .full
+        f.dateStyle = short ? .medium : .full
         f.timeStyle = .short
         var s = f.string(from: meeting.startedAt)
         if let d = meeting.duration { s += " · \(duration(d))" }
