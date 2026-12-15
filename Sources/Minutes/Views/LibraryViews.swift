@@ -270,6 +270,9 @@ struct MeetingsColumn: View {
                 }
             }
         }
+        // macOS measures rows in a day section added while the list is showing (the first recording
+        // of the day) one line tall, cutting off the time. A new set of days rebuilds the list.
+        .id(isSearching ? [] : groups.map(\.day))
         .scrollContentBackground(.hidden)
         .background(Palette.paperRaised)
         .navigationTitle(model.title(of: scope))
