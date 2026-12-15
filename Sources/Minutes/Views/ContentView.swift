@@ -49,6 +49,7 @@ struct ContentView: View {
                 RecordButton()
             }
         }
+        .sheet(isPresented: $model.showingQuickOpen) { QuickOpenView() }
         .alert("Minutes", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("OK") { model.errorMessage = nil }
         } message: {
@@ -119,6 +120,7 @@ struct EmptyStateView: View {
                 Fact(symbol: "lock", text: "Audio and transcripts never leave this Mac.")
                 Fact(symbol: "envelope", text: "Sharing your screen? Draw the curtain with ⌥⌘P. Recording carries on underneath.")
                 Fact(symbol: "text.bubble", text: "Ask about your meetings with ⌘J, using Claude, another agent or a local model. Hidden meetings stay hidden.")
+                Fact(symbol: "magnifyingglass", text: "Jump to any meeting, folder or chat with ⌘K.")
             }
             .padding(.top, 6)
         }

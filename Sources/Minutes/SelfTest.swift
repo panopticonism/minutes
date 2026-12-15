@@ -4,6 +4,28 @@ import MinutesCore
 /// Headless recording for testing: `Minutes --selftest-record 15`.
 /// Set MINUTES_DATA_DIR to keep test meetings out of the real library.
 enum SelfTest {
+    /// `Minutes --selftest-chapters <meeting id>`: makes that meeting's chapters, prints them, saves nothing.
+    static func chapters(id: String) -> Never {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        Task { @MainActor in
+            let store = MeetingStore()
+            guard let m = store.meeting(id: id) else { print("No meeting \(id)"); exit(1) }
+            if let why = ChapterMaker.unavailableReason { print(why); exit(1) }
+            let segments = store.transcript(id: id)
+            let clock = ContinuousClock.now
+            do {
+                let chapters = try await ChapterMaker.chapters(for: segments, names: m.speakerNamer(for: segments)) { _ in }
+                for c in chapters { print("\(TranscriptFormatter.timestamp(c.start))  \(c.title)") }
+                print("Took \(ContinuousClock.now - clock)")
+                exit(0)
+            } catch {
+                print("Failed: \(error)")
+                exit(1)
+            }
+        }
+        dispatchMain()
+    }
+
     static func run(seconds: Double) -> Never {
         setvbuf(stdout, nil, _IOLBF, 0)
         Task { @MainActor in

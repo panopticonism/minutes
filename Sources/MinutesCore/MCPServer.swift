@@ -352,7 +352,8 @@ public final class MCPServer {
         for m in all.prefix(limit) {
             let part = "\n" + TranscriptFormatter.markdown(meeting: m, segments: store.transcript(id: m.id),
                                                             notes: store.notes(id: m.id), summary: store.summary(id: m.id),
-                                                            sections: sections, folder: name, headingLevel: 2)
+                                                            sections: sections, folder: name, headingLevel: 2,
+                                                            chapters: store.chapters(id: m.id))
             if included > 0 && out.utf8.count + part.utf8.count > Self.readFolderBudget { break }
             out += part
             included += 1
@@ -411,7 +412,8 @@ public final class MCPServer {
         }
         let text = TranscriptFormatter.markdown(meeting: m, segments: store.transcript(id: m.id),
                                                 notes: store.notes(id: m.id), summary: store.summary(id: m.id),
-                                                sections: sections, folder: folderName(of: m))
+                                                sections: sections, folder: folderName(of: m),
+                                                chapters: store.chapters(id: m.id))
         return Output(text: text)
     }
 

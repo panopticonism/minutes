@@ -18,6 +18,7 @@ struct MeetingDetailView: View {
     @State private var notes = ""
     @State private var segments: [Segment] = []
     @State private var summary: String?
+    @State private var chapters: [Chapter] = []
     @State private var loaded = false
     @State private var confirmTrash = false
     @State private var notesSave: Task<Void, Never>?
@@ -50,7 +51,7 @@ struct MeetingDetailView: View {
                     .onChange(of: notes) { saveNotesSoon() }
             case .transcript:
                 TranscriptList(segments: segments, live: [:], onSeek: player.map { p in { t in p.seek(to: t); p.play() } },
-                               editing: transcriptEditing, jump: jump)
+                               editing: transcriptEditing, jump: jump, chapters: chapters, top: AnyView(chaptersPanel))
             }
         }
         .task { load(); takeCitation() }
@@ -174,6 +175,14 @@ struct MeetingDetailView: View {
                     .help("Tell apart the people on the other side, on this Mac, from the saved audio")
                 Button("Fix Words in Transcript") { fixWords() }
                     .help("Apply the Words and names list in Settings → Recording to this transcript")
+                if let m = meeting, model.claudeAccess, !model.isHiddenFromClaude(m) {
+                    Button(chapters.isEmpty ? "Generate Chapters" : "Redo Chapters") { tab = .transcript; model.makeChapters(meetingID) }
+                        .disabled(model.chaptersUnavailable(for: m) != nil || model.makingChapters[meetingID] != nil)
+                        .help(model.chaptersUnavailable(for: m) ?? "Split the meeting by subject, with Apple's model on this Mac")
+                }
+                if !chapters.isEmpty {
+                    Button("Remove Chapters") { model.removeChapters(meetingID) }
+                }
                 Divider()
                 Button("Move to Trash", role: .destructive) { confirmTrash = true }
                     .disabled(model.recording?.meeting.id == meetingID)
@@ -189,6 +198,17 @@ struct MeetingDetailView: View {
         }
     }
 
+    private var chaptersPanel: some View {
+        let reason = meeting.flatMap { model.chaptersUnavailable(for: $0) }
+        // Not worth a button on a short or live meeting, or when AI is kept away from it.
+        let hide = segments.isEmpty || meeting.map { m in
+            m.endedAt == nil || (m.duration ?? 0) < ChapterPlanner.minimumLength || !model.claudeAccess || model.isHiddenFromClaude(m)
+        } ?? true
+        return ChaptersPanel(chapters: chapters, progress: model.makingChapters[meetingID], unavailable: reason,
+                             hideButton: hide, onMake: { model.makeChapters(meetingID) },
+                             onJump: { jump = TranscriptJump(time: $0.start) })
+    }
+
     // MARK: Data
 
     private func load() {
@@ -199,6 +219,7 @@ struct MeetingDetailView: View {
         notes = model.store.notes(id: meetingID)
         segments = model.store.transcript(id: meetingID)
         summary = model.store.summary(id: meetingID)
+        chapters = model.store.chapters(id: meetingID)
         player = meeting.flatMap { MeetingPlayer(store: model.store, meeting: $0) }
         tab = summary != nil ? .summary : (segments.isEmpty && !notes.isEmpty ? .notes : .transcript)
     }
@@ -224,6 +245,7 @@ struct MeetingDetailView: View {
             storedTitle = t
         }
         segments = model.store.transcript(id: meetingID)
+        chapters = model.store.chapters(id: meetingID)
     }
 
     private func saveTitle() {
@@ -340,7 +362,7 @@ struct MeetingDetailView: View {
     private func copyAll() {
         guard let m = meeting else { return }
         saveTitle()
-        let md = TranscriptFormatter.markdown(meeting: m, segments: segments, notes: notes, summary: summary)
+        let md = TranscriptFormatter.markdown(meeting: m, segments: segments, notes: notes, summary: summary, chapters: chapters)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(md, forType: .string)
     }
@@ -418,6 +440,9 @@ struct TranscriptList: View {
     var onSeek: ((TimeInterval) -> Void)?
     var editing: TranscriptEditing?
     var jump: TranscriptJump?
+    var chapters: [Chapter] = []
+    /// Shown above the first line (the chapters list or the button that makes them).
+    var top: AnyView?
     @State private var marked: UUID?
 
     var body: some View {
@@ -441,7 +466,10 @@ struct TranscriptList: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
+                        if let top { top }
+                        let headings = Self.headings(chapters, turns)
                         ForEach(turns) { t in
+                            if let h = headings[t.id] { ChapterHeading(title: h) }
                             TurnView(voice: t.voice, name: name(t.voice), time: t.start, text: t.text, isLive: false,
                                      marked: marked == t.id, onSeek: onSeek, editing: editing, turn: t)
                                 .id(t.id)
@@ -464,6 +492,15 @@ struct TranscriptList: View {
                 .onAppear { go(to: jump, in: turns, proxy) }
             }
         }
+    }
+
+    /// Which turn each chapter's title goes above: the first turn at or after the chapter's start.
+    static func headings(_ chapters: [Chapter], _ turns: [Turn]) -> [UUID: String] {
+        var out: [UUID: String] = [:]
+        for c in chapters {
+            if let t = turns.first(where: { $0.start >= c.start - 0.01 }), out[t.id] == nil { out[t.id] = c.title }
+        }
+        return out
     }
 
     private func go(to jump: TranscriptJump?, in turns: [Turn], _ proxy: ScrollViewProxy) {

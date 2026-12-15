@@ -8,7 +8,9 @@ enum Main {
         // `Minutes --selftest-record <seconds>` records headlessly, prints the transcript and quits.
         // Used to check the audio + transcription path from the command line.
         let args = CommandLine.arguments
-        if let i = args.firstIndex(of: "--selftest-record") {
+        if let i = args.firstIndex(of: "--selftest-chapters"), args.indices.contains(i + 1) {
+            SelfTest.chapters(id: args[i + 1])
+        } else if let i = args.firstIndex(of: "--selftest-record") {
             let seconds = args.indices.contains(i + 1) ? Double(args[i + 1]) ?? 10 : 10
             SelfTest.run(seconds: seconds)
         } else if let mode = ["--preview-upcoming", "--preview-call"].first(where: args.contains),
@@ -65,6 +67,9 @@ struct MinutesApp: App {
             }
             CommandGroup(after: .newItem) {
                 AskCommand(model: model)
+                Button("Go To") { model.showingQuickOpen = true }
+                    .keyboardShortcut("k", modifiers: .command)
+                    .disabled(model.curtainDrawn)
             }
             // The app menu's Settings item, without the system's "…".
             CommandGroup(replacing: .appSettings) {

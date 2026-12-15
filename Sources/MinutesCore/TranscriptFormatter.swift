@@ -71,7 +71,7 @@ public enum TranscriptFormatter {
     /// The whole meeting as markdown, for the AI or for copying.
     public static func markdown(meeting: Meeting, segments: [Segment], notes: String, summary: String?,
                                 sections: Set<Section> = Set(Section.allCases), folder: String? = nil,
-                                headingLevel: Int = 1) -> String {
+                                headingLevel: Int = 1, chapters: [Chapter] = []) -> String {
         let h = String(repeating: "#", count: max(1, min(headingLevel, 4)))
         var out = "\(h) \(meeting.title)\n\n"
         out += "- id: `\(meeting.id)`\n- when: \(dateLine(meeting))\n"
@@ -92,6 +92,9 @@ public enum TranscriptFormatter {
         if sections.contains(.notes) {
             let n = notes.trimmingCharacters(in: .whitespacesAndNewlines)
             out += "\n\(h)# User's notes\n\n" + (n.isEmpty ? "_None._" : n) + "\n"
+        }
+        if !chapters.isEmpty {
+            out += "\n\(h)# Chapters\n\n" + chapters.map { "- \(timestamp($0.start)) \($0.title)" }.joined(separator: "\n") + "\n"
         }
         if sections.contains(.transcript) {
             out += "\n\(h)# Transcript\n\n" + (segments.isEmpty ? "_Empty._" : transcriptText(segments, names: name)) + "\n"

@@ -23,6 +23,8 @@ final class AppModel {
     var errorMessage: String?
     /// Privacy Curtain: covers meeting content (for screen sharing). Recording continues underneath.
     var curtainDrawn = false
+    /// The ⌘K box for jumping to a meeting, folder or chat.
+    var showingQuickOpen = false
     /// Bumped when a meeting's files change underneath an open view (e.g. Claude saved a summary).
     private(set) var revision = 0
 
@@ -55,6 +57,8 @@ final class AppModel {
     var pendingCitation: (meetingID: String, time: TimeInterval)?
     /// Meetings whose speakers are being told apart right now.
     private(set) var findingSpeakers: Set<String> = []
+    /// Meetings whose chapters are being made, with how far along each is (0…1).
+    private(set) var makingChapters: [String: Double] = [:]
 
     init() {
         let store = MeetingStore()
@@ -352,6 +356,91 @@ final class AppModel {
                 if !quiet { errorMessage = "Couldn't tell the speakers apart: \(error.localizedDescription)" }
             }
         }
+    }
+
+    /// Everything ⌘K can jump to: meetings, folders, and chats when Ask is on.
+    var quickOpenItems: [QuickOpen.Item] {
+        let day = Date.FormatStyle().weekday(.abbreviated).day().month(.abbreviated)
+        var items = meetings.map { m -> QuickOpen.Item in
+            let folder = folder(of: m)?.name
+            return QuickOpen.Item(kind: .meeting, id: m.id, title: m.title,
+                                  detail: [m.startedAt.formatted(day), folder].compactMap { $0 }.joined(separator: " · "),
+                                  date: m.startedAt,
+                                  keywords: [m.startedAt.formatted(day), m.startedAt.formatted(.dateTime.day().month(.wide)), folder]
+                                      .compactMap { $0 }.joined(separator: " "))
+        }
+        items += folders.map { f in
+            let n = meetings(in: .folder(f.id)).count
+            let newest = meetings(in: .folder(f.id)).map(\.startedAt).max() ?? f.createdAt
+            return QuickOpen.Item(kind: .folder, id: f.id, title: f.name,
+                                  detail: n == 1 ? "Folder · 1 meeting" : "Folder · \(n) meetings", date: newest)
+        }
+        if claudeAccess {
+            items += chat.chats.map { c in
+                QuickOpen.Item(kind: .chat, id: c.id, title: c.title,
+                               detail: c.context.map { "Chat about \($0.label)" } ?? "Chat", date: c.updatedAt,
+                               keywords: c.context?.label ?? "")
+            }
+        }
+        return items
+    }
+
+    /// Shows what ⌘K found.
+    func open(_ item: QuickOpen.Item) {
+        showingQuickOpen = false
+        switch item.kind {
+        case .meeting:
+            showingAsk = false
+            if let s = scope, !meetings(in: s).contains(where: { $0.id == item.id }) { scope = .all }
+            if scope == nil { scope = .all }
+            selection = item.id
+        case .folder:
+            showingAsk = false
+            scope = .folder(item.id)
+            selection = nil
+        case .chat:
+            guard claudeAccess else { return }
+            showingAsk = true
+            chat.selection = item.id
+        }
+    }
+
+    /// Why this meeting can't get chapters, or nil when it can.
+    func chaptersUnavailable(for m: Meeting) -> String? {
+        if !claudeAccess { return "AI access is off in Settings → AI." }
+        if isHiddenFromClaude(m) { return "This meeting is hidden from AI." }
+        if m.endedAt == nil { return "Chapters can be made once the recording has stopped." }
+        if (m.duration ?? 0) < ChapterPlanner.minimumLength { return "This meeting is too short for chapters." }
+        return ChapterMaker.unavailableReason
+    }
+
+    /// Splits a meeting into chapters with Apple's on-device model, replacing any it had.
+    func makeChapters(_ id: String) {
+        guard makingChapters[id] == nil, let m = store.meeting(id: id), chaptersUnavailable(for: m) == nil else { return }
+        makingChapters[id] = 0
+        let store = store
+        Task {
+            defer { makingChapters[id] = nil }
+            do {
+                let segments = store.transcript(id: id)
+                let chapters = try await ChapterMaker.chapters(for: segments, names: m.speakerNamer(for: segments)) { [weak self] done in
+                    self?.makingChapters[id] = done
+                }
+                guard !chapters.isEmpty else {
+                    errorMessage = "Couldn't find separate subjects in this meeting."
+                    return
+                }
+                try store.saveChapters(chapters, id: id)
+                revision += 1
+            } catch {
+                errorMessage = "Couldn't generate chapters: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func removeChapters(_ id: String) {
+        do { try store.saveChapters([], id: id); revision += 1 }
+        catch { errorMessage = "Couldn't remove the chapters: \(error.localizedDescription)" }
     }
 
     /// Names voices Minutes has heard before (you named them in an earlier meeting). Speakers you've

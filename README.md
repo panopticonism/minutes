@@ -10,6 +10,7 @@ A private meeting recorder for macOS, in the spirit of Granola and MacWhisper. I
 - **Files are owner-only** (folders 0700, files 0600) in `~/Library/Application Support/Minutes/`.
 - **An AI is the one thing that can take text off the Mac.** When an AI reads a meeting, that text goes to its provider: Anthropic for Claude, OpenAI for Codex, and so on. With a local model it stays here. Hide a meeting (the eye button) or a whole folder (right-click it) to keep it from every AI, or turn AI access off under *Settings → AI*. The tools enforce all of these, so no assistant can get around them. Deleting a hidden folder keeps its meetings hidden.
 - **Voices you name are remembered on this Mac.** Naming a speaker in a transcript saves a voiceprint (numbers from the speaker model, not audio) in `voices.json`, owner-only, so Minutes can name that person in later meetings. No AI tool reads it. Review or forget voices under *Settings → Recording → Known voices*, or turn recognition off there.
+- **Chapters are made on this Mac** by Apple's on-device language model (Apple Intelligence), only when you ask. Like any AI, it's off for meetings hidden from AI and when AI access is off.
 - **Speakers are told apart on this Mac.** The speaker models are bundled inside the app at build time and loaded from there; Minutes never downloads them or anything else.
 - **Call detection and the calendar stay on this Mac.** Minutes notices a call by asking Core Audio which apps are using the microphone; it records nothing until you say so (or you set it to). Calendar naming is off until you turn it on, reads your calendars through EventKit and never changes them.
 - macOS downloads the speech model from Apple once per language.
@@ -66,6 +67,10 @@ The app is ad-hoc signed. macOS ties permissions to the signature, so after a re
 
 **Several people on the other side:** after a meeting, Minutes listens to the saved audio of the other side and labels each line Speaker 1, Speaker 2, Speaker 3… (a "Finding speakers…" note shows while it works). Rename them from a speaker label. *Find Speakers* in a meeting's ⋯ menu does the same for older meetings, and *Settings → Recording* can turn it off. It needs the audio, so it doesn't run when *Keep audio recordings* is off.
 
+**Chapters:** on a meeting longer than four minutes, *Generate Chapters* at the top of the transcript splits it by subject ("Q1 roadmap", "Pricing page", "Hiring"…), using Apple's on-device model, so nothing leaves the Mac. Click a chapter to go to it; titles also show in the transcript. *Redo Chapters* and *Remove Chapters* are in the meeting's ⋯ menu. It needs Apple Intelligence turned on. AI apps reading the meeting see the chapters too.
+
+**Go To (⌘K):** type a few letters of a meeting, folder or chat (or a date like "14 Dec", or a folder's name) and press Return to go there. With nothing typed it lists the most recent.
+
 **Words and names:** *Settings → Recording → Words and names* takes one term per line. Apple's on-device model ignores custom-word hints, so Minutes corrects the text afterwards: close mishearings that aren't real words ("Kubernet's" → "Kubernetes") are fixed by sound, and `heard -> meant` lines fix exact phrases. Invited people's names are added automatically. Lists made later can be applied to a meeting with *Fix Words in Transcript* in its ⋯ menu.
 
 On speakers instead of headphones, the mic also hears the other side. Minutes drops "Me" lines that repeat what "Them" said a moment earlier. macOS echo cancellation is an extra, experimental setting: on some audio setups it fails and leaves the mic silent, so it's off by default.
@@ -121,7 +126,7 @@ Sources/Minutes/       SwiftUI app: Audio/ (mic, system tap, SpeechAnalyzer), Mo
 Sources/minutes-mcp/   stdio entry point bundled at Minutes.app/Contents/MacOS/minutes-mcp
 ```
 
-Each meeting is a folder: `meeting.json`, `transcript.json`, `notes.md`, `summary.md` (and `me.m4a`/`them.m4a` if audio is kept).
+Each meeting is a folder: `meeting.json`, `transcript.json`, `notes.md`, `summary.md`, `chapters.json` (and `me.m4a`/`them.m4a` if audio is kept).
 
 To check audio and transcription without the UI:
 
