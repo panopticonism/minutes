@@ -1,6 +1,8 @@
 import AVFoundation
 import AudioToolbox
 import CoreAudio
+import MinutesAudio
+import os
 
 /// Records everything the Mac plays (the other people in a Zoom/Meet/Teams call) with a Core Audio process tap.
 /// No bot joins the call and no screen-recording permission is needed: macOS asks once for
@@ -10,8 +12,34 @@ final class SystemAudioCapture {
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
     private let queue = DispatchQueue(label: "minutes.system-audio", qos: .userInitiated)
+    private var device: AudioObjectID?
+    private var deviceRate: Double?
+    /// When audio last arrived (or capture started). Arrives all the time, also while nothing plays.
+    private let lastSound = OSAllocatedUnfairLock(initialState: Date())
+    private var rateListener: AudioObjectPropertyListenerBlock?
+
+    /// The Mac's output changed (or runs at a new rate, as Bluetooth headsets do when their microphone
+    /// turns on): the capture is tied to the old one and has to be set up again.
+    var isStale: Bool {
+        guard let now = AudioDevices.defaultOutput else { return true }
+        return now != device || AudioDevices.sampleRate(now) != deviceRate
+            || Date().timeIntervalSince(lastSound.withLock { $0 }) > 4
+    }
 
     func start(handler: @escaping (AVAudioPCMBuffer) -> Void) throws {
+        do { try startTap(handler: handler) } catch {
+            stop()
+            throw error
+        }
+    }
+
+    private func startTap(handler: @escaping (AVAudioPCMBuffer) -> Void) throws {
+        guard let output = AudioDevices.defaultOutput, let outputUID = AudioDevices.uid(output) else {
+            throw CaptureError.noOutput
+        }
+        device = output
+        deviceRate = AudioDevices.sampleRate(output)
+
         // 1. A private, global stereo tap on all processes' output. Audio keeps playing normally.
         let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
         description.uuid = UUID()
@@ -31,14 +59,14 @@ final class SystemAudioCapture {
         guard let format = AVAudioFormat(streamDescription: &asbd) else { throw CaptureError.badFormat }
 
         // 2. A private aggregate device around the default output device, with the tap attached.
-        let outputUID = try Self.defaultOutputDeviceUID()
         let aggregate: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Minutes System Audio",
             kAudioAggregateDeviceUIDKey: "minutes-tap-\(UUID().uuidString)",
             kAudioAggregateDeviceMainSubDeviceKey: outputUID,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
-            kAudioAggregateDeviceTapAutoStartKey: true,
+            // Don't wait for something to play: audio arrives from the start, so silence means trouble.
+            kAudioAggregateDeviceTapAutoStartKey: false,
             kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID]],
             kAudioAggregateDeviceTapListKey: [[
                 kAudioSubTapDriftCompensationKey: true,
@@ -50,9 +78,21 @@ final class SystemAudioCapture {
         aggregateID = agg
 
         // 3. Read the tapped audio.
+        // The tap's rate follows the device's, also while recording (a Bluetooth headset drops to 16 or 24 kHz
+        // when its microphone turns on). Reading it once would label those samples wrongly and speed up the audio.
+        let rate = LiveFormat(format, rate: AudioDevices.sampleRate(aggregateID))
+        let listener: AudioObjectPropertyListenerBlock = { [aggregateID] _, _ in
+            rate.update(AudioDevices.sampleRate(aggregateID))
+        }
+        var rateAddress = AudioDevices.address(kAudioDevicePropertyNominalSampleRate)
+        try check(AudioObjectAddPropertyListenerBlock(aggregateID, &rateAddress, queue, listener), "follow the audio format")
+        rateListener = listener
+
+        lastSound.withLock { $0 = Date() }
         var proc: AudioDeviceIOProcID?
-        try check(AudioDeviceCreateIOProcIDWithBlock(&proc, aggregateID, queue) { _, inputData, _, _, _ in
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: inputData, deallocator: nil),
+        try check(AudioDeviceCreateIOProcIDWithBlock(&proc, aggregateID, queue) { [lastSound] _, inputData, _, _, _ in
+            lastSound.withLock { $0 = Date() }
+            guard let buffer = TapStreams.tapped(in: inputData, format: rate.format),
                   let mono = AudioUtil.monoCopy(of: buffer) else { return }
             handler(mono)
         }, "attach to the capture device")
@@ -62,6 +102,11 @@ final class SystemAudioCapture {
 
     func stop() {
         if aggregateID != kAudioObjectUnknown {
+            if let rateListener {
+                var address = AudioDevices.address(kAudioDevicePropertyNominalSampleRate)
+                AudioObjectRemovePropertyListenerBlock(aggregateID, &address, queue, rateListener)
+            }
+            rateListener = nil
             if let procID {
                 AudioDeviceStop(aggregateID, procID)
                 AudioDeviceDestroyIOProcID(aggregateID, procID)
@@ -77,21 +122,22 @@ final class SystemAudioCapture {
     }
 
     deinit { stop() }
+}
 
-    private static func defaultOutputDeviceUID() throws -> String {
-        var device = AudioObjectID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice,
-                                                 mScope: kAudioObjectPropertyScopeGlobal,
-                                                 mElement: kAudioObjectPropertyElementMain)
-        try check(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device),
-                  "find the output device")
-        var uid: Unmanaged<CFString>?
-        size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        address.mSelector = kAudioDevicePropertyDeviceUID
-        try check(AudioObjectGetPropertyData(device, &address, 0, nil, &size, &uid), "read the output device id")
-        guard let uid else { throw CaptureError.coreAudio("read the output device id", -1) }
-        return uid.takeRetainedValue() as String
+/// The tap's format with the rate it runs at now. Used on the capture queue only.
+private final class LiveFormat: @unchecked Sendable {
+    private(set) var format: AVAudioFormat
+
+    init(_ format: AVAudioFormat, rate: Double?) {
+        self.format = format
+        update(rate)
+    }
+
+    func update(_ rate: Double?) {
+        guard let rate, rate > 0, rate != format.sampleRate else { return }
+        var asbd = format.streamDescription.pointee
+        asbd.mSampleRate = rate
+        if let f = AVAudioFormat(streamDescription: &asbd) { format = f }
     }
 }
 

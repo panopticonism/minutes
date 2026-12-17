@@ -15,12 +15,22 @@ enum CallPrompt {
 
     static func show(call: CallDetector.Call, event: CalendarLink.Event?, folder: String?, preview: Bool = false,
                      record: @escaping () -> Void) {
+        present(CallCard(appName: call.appName, event: event,
+                         record: { hide(); record() }, dismiss: { hide() }), preview: preview)
+    }
+
+    /// Says over whatever you're doing that part of the recording isn't working. Same card, so it needs no
+    /// notification permission and the others on a shared screen don't see it.
+    static func showTrouble(_ message: String, preview: Bool = false) {
+        present(TroubleCard(message: message, open: {
+            hide()
+            NSWorkspace.shared.open(Bundle.main.bundleURL)
+        }, dismiss: { hide() }), preview: preview)
+    }
+
+    private static func present(_ card: some View, preview: Bool) {
         hide()
-        let view = CallCard(appName: call.appName, event: event,
-                            record: { hide(); record() }, dismiss: { hide() })
-            .frame(width: width)
-            .modifier(AppearanceModifier())
-        let host = NSHostingView(rootView: view)
+        let host = NSHostingView(rootView: card.frame(width: width).modifier(AppearanceModifier()))
         host.frame.size = NSSize(width: width, height: host.fittingSize.height)
         let p = NSPanel(contentRect: NSRect(origin: .zero, size: host.frame.size),
                         styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
@@ -108,6 +118,45 @@ private struct CallCard: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.12)))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Minutes: record this call?")
+    }
+}
+
+private struct TroubleCard: View {
+    let message: String
+    let open: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 22))
+                .foregroundStyle(Palette.onCobalt)
+                .frame(width: 36, height: 36)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Part of this recording is missing")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Palette.onCobalt)
+                    Text(message)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.onCobaltSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    Button("Open Minutes", action: open)
+                        .buttonStyle(CardButtonStyle(fill: Color(hex: 0xD93A1F)))
+                    Button("Dismiss", action: dismiss)
+                        .buttonStyle(CardButtonStyle(fill: Color.white.opacity(0.14)))
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .background(Palette.cobalt, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.12)))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Minutes: part of this recording is missing")
     }
 }
 

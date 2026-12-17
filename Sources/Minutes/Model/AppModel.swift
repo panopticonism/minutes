@@ -59,6 +59,8 @@ final class AppModel {
     private(set) var findingSpeakers: Set<String> = []
     /// Meetings whose chapters are being made, with how far along each is (0…1).
     private(set) var makingChapters: [String: Double] = [:]
+    /// Meetings being transcribed from their saved audio, with how far along each is (0…1).
+    private(set) var transcribing: [String: Double] = [:]
 
     init() {
         let store = MeetingStore()
@@ -89,7 +91,7 @@ final class AppModel {
                 Self.previewAck, object: nil, userInfo: nil, deliverImmediately: true)
         }
         let args = CommandLine.arguments
-        if let mode = ["--preview-upcoming", "--preview-call"].first(where: args.contains) {
+        if let mode = ["--preview-upcoming", "--preview-call", "--preview-trouble"].first(where: args.contains) {
             preview(mode)
         }
     }
@@ -100,6 +102,10 @@ final class AppModel {
 
     /// Shows a made-up meeting (and, for `--preview-call`, the call card) to see how they look.
     func preview(_ mode: String?) {
+        if mode == "--preview-trouble" {
+            CallPrompt.showTrouble("Your microphone stopped recording at 14:05:12. Minutes keeps trying. Check the input in Sound settings.", preview: true)
+            return
+        }
         let call = mode == "--preview-call"
         previewEvent = .sample(startingIn: call ? 0.5 : 10)
         refreshUpcoming()
@@ -282,6 +288,9 @@ final class AppModel {
             // Recording during a call: it can stop by itself when the call ends.
             session.call = calls.current
             CallPrompt.hide()
+            session.onTrouble = { message in
+                if let message { CallPrompt.showTrouble(message) } else { CallPrompt.hide() }
+            }
             recording = session
             reload()
             selection = meeting.id
@@ -312,6 +321,7 @@ final class AppModel {
             return
         }
         guard let session = recording else { return }
+        CallPrompt.hide()
         await session.stop()
         recording = nil
         reload()
@@ -434,6 +444,49 @@ final class AppModel {
                 revision += 1
             } catch {
                 errorMessage = "Couldn't generate chapters: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Makes the transcript again from the saved audio, replacing the one there is.
+    func transcribeFromAudio(_ id: String) {
+        guard transcribing[id] == nil, recording?.meeting.id != id, let meeting = store.meeting(id: id) else { return }
+        transcribing[id] = 0
+        let store = store
+        let prefs = RecordingPrefs.current()
+        Task {
+            defer { transcribing[id] = nil }
+            let workspace = FileManager.default.temporaryDirectory.appendingPathComponent("minutes-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: workspace) }
+            do {
+                try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+                let files = store.audioFiles(for: id)
+                let locale = meeting.locale.map(Locale.init(identifier:)) ?? prefs.locale
+                var result = try await Task.detached(priority: .userInitiated) {
+                    try await AudioTranscription.run(meeting: meeting, files: files, workspace: workspace, locale: locale) { done in
+                        Task { @MainActor [weak self] in if self?.transcribing[id] != nil { self?.transcribing[id] = done } }
+                    }
+                }.value
+                guard !result.segments.isEmpty else {
+                    errorMessage = "No speech was found in the saved audio."
+                    return
+                }
+                let vocabulary = prefs.vocabulary.adding(meeting.attendees)
+                if !vocabulary.isEmpty {
+                    for i in result.segments.indices {
+                        result.segments[i].text = vocabulary.correct(result.segments[i].text, isWord: SpellCheck.isWord)
+                    }
+                }
+                for (speaker, url) in result.repaired { try store.replaceAudio(for: id, speaker: speaker, with: url) }
+                try store.saveTranscript(result.segments, id: id)
+                revision += 1
+                if !result.repaired.isEmpty {
+                    errorMessage = "The transcript is back. Some of the audio had been saved too fast, so it was put back to normal speed. The original file is kept in the meeting's folder."
+                }
+                if Prefs.separatesSpeakers, SpeakerSeparation.isAvailable, files[.them] != nil { findSpeakers(id, quiet: true) }
+            } catch {
+                errorMessage = "Couldn't transcribe the audio: \(error.localizedDescription)"
             }
         }
     }

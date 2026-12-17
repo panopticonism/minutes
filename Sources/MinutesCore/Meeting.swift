@@ -76,11 +76,14 @@ public struct Meeting: Codable, Hashable, Sendable, Identifiable {
     public var audioOffsets: [String: TimeInterval]
     /// Seconds the recording was paused. Not part of the meeting's length.
     public var pausedFor: TimeInterval
+    /// What went wrong while recording (a side that stopped, missing permission), kept so it can be told later.
+    public var warnings: [String]
 
     public init(id: String, title: String, startedAt: Date, endedAt: Date? = nil, hiddenFromClaude: Bool = false,
                 locale: String? = nil, folderID: String? = nil, speakerNames: [String: String] = [:],
                 attendees: [String] = [], calendarEventID: String? = nil, audioOffsets: [String: TimeInterval] = [:],
-                pausedFor: TimeInterval = 0) {
+                pausedFor: TimeInterval = 0, warnings: [String] = []) {
+        self.warnings = warnings
         self.audioOffsets = audioOffsets
         self.pausedFor = pausedFor
         self.speakerNames = speakerNames
@@ -112,7 +115,7 @@ public struct Meeting: Codable, Hashable, Sendable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, startedAt, endedAt, hiddenFromClaude, locale, folderID, speakerNames, attendees, calendarEventID, audioOffsets, pausedFor
+        case id, title, startedAt, endedAt, hiddenFromClaude, locale, folderID, speakerNames, attendees, calendarEventID, audioOffsets, pausedFor, warnings
     }
 
     /// Seconds into a side's audio file for a moment on the meeting's clock (negative: before the file starts).
@@ -139,6 +142,7 @@ public struct Meeting: Codable, Hashable, Sendable, Identifiable {
         calendarEventID = try c.decodeIfPresent(String.self, forKey: .calendarEventID)
         audioOffsets = try c.decodeIfPresent([String: TimeInterval].self, forKey: .audioOffsets) ?? [:]
         pausedFor = try c.decodeIfPresent(TimeInterval.self, forKey: .pausedFor) ?? 0
+        warnings = try c.decodeIfPresent([String].self, forKey: .warnings) ?? []
     }
 }
 

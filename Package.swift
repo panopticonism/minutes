@@ -17,11 +17,14 @@ let package = Package(
     targets: [
         // Storage, transcript formatting and the MCP request handling. No networking.
         .target(name: "MinutesCore", swiftSettings: v5),
+        // Audio handling that needs no device, so it can be tested. Kept out of the MCP server.
+        .target(name: "MinutesAudio", swiftSettings: v5),
         // The macOS app: recording, on-device transcription, meeting library.
-        .executableTarget(name: "Minutes", dependencies: ["MinutesCore", .product(name: "FluidAudio", package: "FluidAudio")],
+        .executableTarget(name: "Minutes", dependencies: ["MinutesCore", "MinutesAudio", .product(name: "FluidAudio", package: "FluidAudio")],
                           swiftSettings: v5),
         // stdio MCP server Claude Desktop / Claude Code launch locally.
         .executableTarget(name: "minutes-mcp", dependencies: ["MinutesCore"], swiftSettings: v5),
         .testTarget(name: "MinutesCoreTests", dependencies: ["MinutesCore"], swiftSettings: v5),
+        .testTarget(name: "MinutesAudioTests", dependencies: ["MinutesAudio"], swiftSettings: v5),
     ]
 )

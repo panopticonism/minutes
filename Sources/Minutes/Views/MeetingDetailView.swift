@@ -21,6 +21,7 @@ struct MeetingDetailView: View {
     @State private var chapters: [Chapter] = []
     @State private var loaded = false
     @State private var confirmTrash = false
+    @State private var confirmTranscribe = false
     @State private var notesSave: Task<Void, Never>?
     @State private var notesSaved = true
     @State private var player: MeetingPlayer?
@@ -31,6 +32,11 @@ struct MeetingDetailView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            if let warnings = meeting?.warnings, !warnings.isEmpty {
+                RecordingWarnings(warnings: warnings)
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 12)
+            }
             Rectangle().fill(Palette.rule).frame(height: 1)
             switch tab {
             case .summary:
@@ -50,13 +56,29 @@ struct MeetingDetailView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .onChange(of: notes) { saveNotesSoon() }
             case .transcript:
-                TranscriptList(segments: segments, live: [:], onSeek: player.map { p in { t in p.seek(to: t); p.play() } },
+                TranscriptList(segments: segments, live: [:],
+                               emptyMessage: canTranscribe ? "There's saved audio for this meeting. Make a transcript from it, on this Mac."
+                                   : "No words were recognized in this meeting.",
+                               emptyAction: canTranscribe && model.transcribing[meetingID] == nil
+                                   ? ("Transcribe from Audio", { model.transcribeFromAudio(meetingID) }) : nil,
+                               onSeek: player.map { p in { t in p.seek(to: t); p.play() } },
                                editing: transcriptEditing, jump: jump, chapters: chapters, top: AnyView(chaptersPanel))
             }
         }
         .task { load(); takeCitation() }
         .onChange(of: model.pendingCitation?.time) { takeCitation() }
         .onChange(of: model.revision) { reloadExternal() }
+        .onChange(of: model.transcribing[meetingID] == nil) { _, finished in
+            // The audio may have been repaired, so load it again.
+            guard finished else { return }
+            player?.stop()
+            player = meeting.flatMap { MeetingPlayer(store: model.store, meeting: $0) }
+        }
+        .confirmationDialog("Replace this transcript?", isPresented: $confirmTranscribe) {
+            Button("Replace Transcript") { model.transcribeFromAudio(meetingID) }
+        } message: {
+            Text("A new transcript is made from the saved audio. Changes you made to this one, such as fixed words and speakers, are lost.")
+        }
         .onDisappear { flushNotes(); player?.stop() }
         .confirmationDialog("Move “\(title)” to the Trash?", isPresented: $confirmTrash) {
             Button("Move to Trash", role: .destructive) { model.trash(meetingID) }
@@ -99,6 +121,13 @@ struct MeetingDetailView: View {
                     HStack(spacing: 4) {
                         ProgressView().controlSize(.mini)
                         Text("Finding speakers…")
+                    }
+                }
+                if let done = model.transcribing[meetingID] {
+                    Text("·")
+                    HStack(spacing: 4) {
+                        ProgressView().controlSize(.mini)
+                        Text("Transcribing… \(Int(done * 100))%").monospacedDigit()
                     }
                 }
                 if let meeting, !meeting.attendees.isEmpty {
@@ -173,6 +202,12 @@ struct MeetingDetailView: View {
                 Button("Find Speakers") { model.findSpeakers(meetingID) }
                     .disabled(!SpeakerSeparation.isAvailable || model.findingSpeakers.contains(meetingID) || !hasTheirAudio)
                     .help("Tell apart the people on the other side, on this Mac, from the saved audio")
+                Button("Transcribe from Audio") {
+                    tab = .transcript
+                    if segments.isEmpty { model.transcribeFromAudio(meetingID) } else { confirmTranscribe = true }
+                }
+                .disabled(!canTranscribe || model.transcribing[meetingID] != nil)
+                .help("Make the transcript again from the saved audio, on this Mac")
                 Button("Fix Words in Transcript") { fixWords() }
                     .help("Apply the Words and names list in Settings → Recording to this transcript")
                 if let m = meeting, model.claudeAccess, !model.isHiddenFromClaude(m) {
@@ -265,6 +300,10 @@ struct MeetingDetailView: View {
 
     private var notesStatus: String {
         notes.isEmpty ? "Saved as you type" : (notesSaved ? "Saved" : "Saving…")
+    }
+
+    private var canTranscribe: Bool {
+        meeting?.endedAt != nil && model.recording?.meeting.id != meetingID && !model.store.audioFiles(for: meetingID).isEmpty
     }
 
     private var hasTheirAudio: Bool {
@@ -436,6 +475,8 @@ struct TranscriptList: View {
     let segments: [Segment]
     let live: [Speaker: String]
     var emptyMessage = "Words appear here as they're recognized."
+    /// A button under the empty message.
+    var emptyAction: (title: String, run: () -> Void)?
     /// When the meeting has audio: clicking a turn's time plays from there.
     var onSeek: ((TimeInterval) -> Void)?
     var editing: TranscriptEditing?
@@ -458,6 +499,11 @@ struct TranscriptList: View {
                 Text(emptyMessage)
                     .font(.system(size: 13))
                     .foregroundStyle(Palette.inkSecondary)
+                if let emptyAction {
+                    Button(emptyAction.title, action: emptyAction.run)
+                        .controlSize(.large)
+                        .padding(.top, 6)
+                }
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 24)

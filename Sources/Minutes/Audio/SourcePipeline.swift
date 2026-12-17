@@ -1,4 +1,5 @@
 import AVFoundation
+import MinutesAudio
 import MinutesCore
 
 /// One audio source (mic or system audio): buffers arrive on an audio thread, get handed to a serial queue,
@@ -11,11 +12,15 @@ final class SourcePipeline: @unchecked Sendable {
     private let meetingStart: Date
     private let queue: DispatchQueue
     private let audioURL: URL?
+    private let track = SteadyTrack()
     private var file: AVAudioFile?
     private var started = false
     private var lastLevel = Date.distantPast
     private var receivedAudio = false
+    private var lastArrival: Date?
 
+    /// When audio last arrived, if any has. Safe from any thread.
+    var lastAudio: Date? { queue.sync { lastArrival } }
     /// Whether any audio has arrived yet. Safe from any thread.
     var hasReceivedAudio: Bool { queue.sync { receivedAudio } }
 
@@ -36,8 +41,11 @@ final class SourcePipeline: @unchecked Sendable {
                 transcriber.timeOffset = max(0, arrived.timeIntervalSince(meetingStart))
             }
             receivedAudio = true
-            transcriber.append(buffer)
-            write(buffer)
+            lastArrival = arrived
+            for steady in track.add(buffer, arrived: arrived) {
+                transcriber.append(steady)
+                write(steady)
+            }
             if arrived.timeIntervalSince(lastLevel) > 0.08 {
                 lastLevel = arrived
                 onLevel?(AudioUtil.level(of: buffer))
@@ -45,16 +53,16 @@ final class SourcePipeline: @unchecked Sendable {
         }
     }
 
+    /// The device is being switched: what's missed is filled with silence, so later lines keep their times.
+    func interrupt() { queue.async { [track] in track.interrupt() } }
+
+    /// Recording was paused: what's missed is left out.
+    func pause() { queue.async { [track] in track.pause() } }
+
     private func write(_ buffer: AVAudioPCMBuffer) {
         guard let audioURL else { return }
         if file == nil {
-            let settings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: buffer.format.sampleRate,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderBitRateKey: 64_000,
-            ]
-            file = try? AVAudioFile(forWriting: audioURL, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            file = try? AVAudioFile(forWriting: audioURL, settings: SteadyTrack.fileSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
         }
         try? file?.write(from: buffer)
     }

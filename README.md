@@ -59,6 +59,12 @@ The app is ad-hoc signed. macOS ties permissions to the signature, so after a re
 
 **While recording:** Pause (⇧⌘P) stops both microphone and Mac audio until you resume; nothing in between is kept, and the timer and transcript skip the gap.
 
+**Switching to headphones:** change the microphone or output whenever you like, also mid-recording. Minutes follows within about a second, and the moment it takes is kept as silence so the transcript's times stay right.
+
+**In the menu bar:** bars next to the recording dot move with the sound being recorded and go flat when it's quiet. If a side isn't being recorded, a warning sign and "No mic", "No Mac audio" or "No sound" take their place. Click it to see each side on its own line.
+
+**If a side stops recording:** Minutes keeps trying to bring it back, shows a card over whatever you're doing (left out of screen sharing) and says so in the menu bar. What was missed is noted on the saved meeting.
+
 **Calls:** when Zoom, Teams, Webex, FaceTime, Slack, Discord, Skype or a browser (Meet and others) starts using the microphone, a small card asks whether to record. *Settings → Recording → Calls* can make it start recording by itself, or do nothing, and can stop the recording when the call ends.
 
 **Calendar:** turn on *Name meetings from my calendar* and a recording made during an event takes its title, and the invited people show under the title ("With Dana, Lars +1").
@@ -68,6 +74,8 @@ The app is ad-hoc signed. macOS ties permissions to the signature, so after a re
 **Several people on the other side:** after a meeting, Minutes listens to the saved audio of the other side and labels each line Speaker 1, Speaker 2, Speaker 3… (a "Finding speakers…" note shows while it works). Rename them from a speaker label. *Find Speakers* in a meeting's ⋯ menu does the same for older meetings, and *Settings → Recording* can turn it off. It needs the audio, so it doesn't run when *Keep audio recordings* is off.
 
 **Chapters:** on a meeting longer than four minutes, *Generate Chapters* at the top of the transcript splits it by subject ("Q1 roadmap", "Pricing page", "Hiring"…), using Apple's on-device model, so nothing leaves the Mac. Click a chapter to go to it; titles also show in the transcript. *Redo Chapters* and *Remove Chapters* are in the meeting's ⋯ menu. It needs Apple Intelligence turned on. AI apps reading the meeting see the chapters too.
+
+**Transcribe from Audio:** in a meeting's ⋯ menu, makes the transcript again from the saved audio, on this Mac. It replaces the current transcript, so edits to it are lost. Recordings made with 0.4.0 or earlier on a Bluetooth headset could be saved too fast, with an empty transcript; this puts them back to normal speed and keeps the first file as `them-original.m4a`.
 
 **Go To (⌘K):** type a few letters of a meeting, folder or chat (or a date like "14 Dec", or a folder's name) and press Return to go there. With nothing typed it lists the most recent.
 
@@ -122,6 +130,7 @@ There's no delete tool, no AI can create, rename or move folders, and transcript
 
 ```
 Sources/MinutesCore/   storage, transcript formatting, MCP request handling (unit-tested)
+Sources/MinutesAudio/  audio handling that needs no device: one steady track across device changes (unit-tested)
 Sources/Minutes/       SwiftUI app: Audio/ (mic, system tap, SpeechAnalyzer), Model/, Views/
 Sources/minutes-mcp/   stdio entry point bundled at Minutes.app/Contents/MacOS/minutes-mcp
 ```

@@ -10,10 +10,12 @@ enum Main {
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--selftest-chapters"), args.indices.contains(i + 1) {
             SelfTest.chapters(id: args[i + 1])
+        } else if let i = args.firstIndex(of: "--selftest-transcribe"), args.indices.contains(i + 1) {
+            SelfTest.transcribe(id: args[i + 1])
         } else if let i = args.firstIndex(of: "--selftest-record") {
             let seconds = args.indices.contains(i + 1) ? Double(args[i + 1]) ?? 10 : 10
             SelfTest.run(seconds: seconds)
-        } else if let mode = ["--preview-upcoming", "--preview-call"].first(where: args.contains),
+        } else if let mode = ["--preview-upcoming", "--preview-call", "--preview-trouble"].first(where: args.contains),
                   ProcessInfo.processInfo.environment["MINUTES_DATA_DIR"] == nil,
                   NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
                       .contains(where: { $0.processIdentifier != getpid() }) {
@@ -139,9 +141,22 @@ struct MenuBarLabel: View {
 
     var body: some View {
         if let session = model.recording {
-            Image(systemName: session.isPaused ? "pause.circle.fill" : "record.circle.fill")
-            // With the curtain drawn the menu bar stays quiet too: no running timer on a shared screen.
-            if !model.curtainDrawn { Text(TranscriptFormatter.timestamp(session.elapsed)) }
+            if session.phase != .recording {
+                Image(systemName: "record.circle")
+            } else if session.isPaused {
+                Image(systemName: "pause.circle.fill")
+                if !model.curtainDrawn { Text("Paused") }
+            } else if let problem = SoundLevel.problem(session.sound) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                if !model.curtainDrawn { Text(problem) }
+            } else if model.curtainDrawn {
+                // With the curtain drawn the menu bar stays quiet too: nothing moving on a shared screen.
+                Image(systemName: "record.circle.fill")
+            } else {
+                Image(nsImage: SoundIcon.image(step: session.soundStep))
+                    .accessibilityLabel(session.sound.values.contains(.hearing) ? "Recording, hearing sound" : "Recording, quiet")
+                Text(TranscriptFormatter.timestamp(session.elapsed))
+            }
         } else if let next = model.upcoming {
             // One item: the icon with the next meeting's name and when it starts, as a single line of text
             // (the menu bar sizes plain text and images; a stack of views can end up hidden).
@@ -178,6 +193,9 @@ struct MenuBarMenu: View {
         }
         .keyboardShortcut("r", modifiers: GlobalKeys.isEnabled ? [.control, .option] : [.command, .shift])
         if let session = model.recording, session.phase == .recording {
+            if !session.isPaused {
+                ForEach(Speaker.allCases, id: \.self) { Text(Self.line($0, session.sound[$0] ?? .quiet)) }
+            }
             Button(session.isPaused ? "Resume Recording" : "Pause Recording") { Task { await session.togglePause() } }
                 .keyboardShortcut("p", modifiers: GlobalKeys.isEnabled ? [.control, .option] : [.command, .shift])
         }
@@ -193,6 +211,16 @@ struct MenuBarMenu: View {
         SettingsLink { Text("Settings") }
         Divider()
         Button("Quit Minutes") { NSApp.terminate(nil) }
+    }
+
+    /// "Microphone: hearing sound"
+    private static func line(_ speaker: Speaker, _ state: SoundState) -> String {
+        let what = switch state {
+        case .hearing: "hearing sound"
+        case .quiet: "recording, quiet now"
+        case .missing: "not recording"
+        }
+        return (speaker == .me ? "Microphone: " : "Mac audio: ") + what
     }
 
     private func show() {

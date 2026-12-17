@@ -1,10 +1,25 @@
 import AVFoundation
+import CoreAudio
+import os
 
 /// Captures the default microphone. With echo cancellation on, macOS's voice processing removes what the
 /// speakers play from the mic signal, so the other side isn't transcribed twice when you're not on headphones.
 final class MicCapture {
     private var engine = AVAudioEngine()
     private(set) var echoCancellationActive = false
+    private var device: AudioObjectID?
+    /// When sound last arrived (or capture started), to notice a microphone that went quiet altogether.
+    private let lastSound = OSAllocatedUnfairLock(initialState: Date())
+    private let heard = OSAllocatedUnfairLock(initialState: false)
+    /// Whether this capture has delivered any audio.
+    var hasHeard: Bool { heard.withLock { $0 } }
+
+    /// The microphone changed or stopped, so this capture no longer records the right thing (or anything).
+    /// The audio engine stops itself when its device or that device's format changes, and doesn't start again.
+    var isStale: Bool {
+        guard let now = AudioDevices.defaultInput else { return true }
+        return now != device || !engine.isRunning || Date().timeIntervalSince(lastSound.withLock { $0 }) > 4
+    }
 
     func start(echoCancellation: Bool, handler: @escaping (AVAudioPCMBuffer) -> Void) throws {
         if echoCancellation {
@@ -22,6 +37,7 @@ final class MicCapture {
     }
 
     private func startEngine(voiceProcessing: Bool, handler: @escaping (AVAudioPCMBuffer) -> Void) throws {
+        device = AudioDevices.defaultInput
         let input = engine.inputNode
         if voiceProcessing {
             try input.setVoiceProcessingEnabled(true)
@@ -33,11 +49,15 @@ final class MicCapture {
         }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw CaptureError.noMicrophone }
-        input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+        // No format given: a headset may change rate between reading it and tapping, and a mismatch crashes.
+        input.installTap(onBus: 0, bufferSize: 4096, format: nil) { [lastSound, heard] buffer, _ in
+            heard.withLock { $0 = true }
+            lastSound.withLock { $0 = Date() }
             if let mono = AudioUtil.monoCopy(of: buffer) { handler(mono) }
         }
         engine.prepare()
         try engine.start()
+        lastSound.withLock { $0 = Date() }
     }
 
     func stop() { teardown() }
@@ -53,12 +73,14 @@ final class MicCapture {
 
 enum CaptureError: LocalizedError {
     case noMicrophone
+    case noOutput
     case coreAudio(String, OSStatus)
     case badFormat
 
     var errorDescription: String? {
         switch self {
         case .noMicrophone: "No microphone is available."
+        case .noOutput: "No sound output is available."
         case .coreAudio(let what, let status): "Couldn't \(what) (Core Audio error \(status))."
         case .badFormat: "The system audio format isn't supported."
         }

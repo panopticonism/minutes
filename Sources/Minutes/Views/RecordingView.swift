@@ -11,13 +11,7 @@ struct RecordingView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             if !session.warnings.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(session.warnings, id: \.self) {
-                        Label($0, systemImage: "exclamationmark.triangle.fill")
-                    }
-                }
-                .font(.system(size: 12.5))
-                .foregroundStyle(Palette.vermilion)
+                RecordingWarnings(warnings: session.warnings)
                 .padding(.horizontal, 22)
                 .padding(.bottom, 12)
             }
@@ -73,8 +67,8 @@ struct RecordingView: View {
                     if session.isPaused {
                         Text("Nothing is being recorded.")
                     } else {
-                        LevelMeter(speaker: .me, level: session.levels[.me] ?? 0, active: session.activeSources.contains(.me))
-                        LevelMeter(speaker: .them, level: session.levels[.them] ?? 0, active: session.activeSources.contains(.them))
+                        LevelMeter(speaker: .me, level: session.levels[.me] ?? 0, active: session.sound[.me] != .missing)
+                        LevelMeter(speaker: .them, level: session.levels[.them] ?? 0, active: session.sound[.them] != .missing)
                     }
                 case .finishing:
                     ProgressView().controlSize(.small)
@@ -92,6 +86,22 @@ struct RecordingView: View {
         .padding(.horizontal, 22)
         .padding(.top, 18)
         .padding(.bottom, 14)
+    }
+}
+
+/// What went wrong in a recording, while it runs and on the saved meeting.
+struct RecordingWarnings: View {
+    let warnings: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(warnings, id: \.self) {
+                Label($0, systemImage: "exclamationmark.triangle.fill")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.system(size: 12.5))
+        .foregroundStyle(Palette.vermilion)
     }
 }
 

@@ -11,6 +11,7 @@ import Foundation
 ///         notes.md         the user's own notes
 ///         summary.md       written by an AI through MCP (optional)
 ///         me.m4a, them.m4a only if "Keep audio" is on
+///         them-original.m4a  as first saved, if its speed had to be repaired
 ///
 /// Folders are created owner-only (0700).
 public final class MeetingStore: @unchecked Sendable {
@@ -47,6 +48,28 @@ public final class MeetingStore: @unchecked Sendable {
 
     public func audioURL(for id: String, speaker: Speaker) throws -> URL {
         try folder(for: id).appendingPathComponent("\(speaker.rawValue).m4a")
+    }
+
+    /// The sides whose audio was kept, and where it is.
+    public func audioFiles(for id: String) -> [Speaker: URL] {
+        var files: [Speaker: URL] = [:]
+        for s in Speaker.allCases {
+            if let url = try? audioURL(for: id, speaker: s), fm.fileExists(atPath: url.path) { files[s] = url }
+        }
+        return files
+    }
+
+    /// Puts repaired audio in place of a side's file. The original stays next to it as `them-original.m4a`.
+    public func replaceAudio(for id: String, speaker: Speaker, with repaired: URL) throws {
+        let current = try audioURL(for: id, speaker: speaker)
+        let original = try folder(for: id).appendingPathComponent("\(speaker.rawValue)-original.m4a")
+        if fm.fileExists(atPath: original.path) {
+            try fm.removeItem(at: current) // repaired before: the original is already kept
+        } else {
+            try fm.moveItem(at: current, to: original)
+        }
+        try fm.moveItem(at: repaired, to: current)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: current.path)
     }
 
     public func ensureDirectories() throws {
