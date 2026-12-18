@@ -28,8 +28,8 @@ struct HelpSheet: View {
         }
         here += [Shortcut(title: "Play or pause the audio", keys: "⌥Space"),
                  Shortcut(title: "Draw or open the curtain", keys: "⌥⌘P"),
-                 Shortcut(title: "Settings", keys: "⌘,"),
-                 Shortcut(title: "This page", keys: "⌘?")]
+                 Shortcut(title: "Open Settings", keys: "⌘,"),
+                 Shortcut(title: "Show shortcuts and tips", keys: "⌘?")]
         groups.append(("In Minutes", here))
         groups.append(("In notes", NotesFormat.allCases.map { Shortcut(title: $0.title, keys: $0.shortcutText) }))
         return groups
@@ -47,7 +47,7 @@ struct HelpSheet: View {
             tips += [Tip(icon: "eye", title: "Keep it from AI", text: "Use the eye button on a meeting, or right-click a folder."),
                      Tip(icon: "text.bubble", title: "Saved prompts", text: "Type / in the question box to pick one.")]
         }
-        tips.append(Tip(icon: "ellipsis.circle", title: "More for a meeting", text: "The ⋯ menu can find speakers and make the transcript again from the audio."))
+        tips.append(Tip(icon: "ellipsis.circle", title: "More options for a meeting", text: "The ⋯ menu can find speakers and make the transcript again from the audio."))
         return tips
     }
 
