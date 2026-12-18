@@ -37,7 +37,9 @@ final class LiveTranscriber: @unchecked Sendable {
         }
         let probe = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [probe]) {
+            Log.write(.transcript, "macOS is downloading the speech model for \(locale.identifier)")
             try await request.downloadAndInstall()
+            Log.write(.transcript, "the speech model is installed")
         }
         return locale
     }
@@ -92,7 +94,8 @@ final class LiveTranscriber: @unchecked Sendable {
         let analyzer = self.analyzer
         let finished = await withTaskGroup(of: Bool.self) { group in
             group.addTask {
-                do { try await analyzer.finalizeAndFinishThroughEndOfInput() } catch {}
+                do { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+                catch { Log.problem(.transcript, "finishing the transcript", error) }
                 return true
             }
             group.addTask {

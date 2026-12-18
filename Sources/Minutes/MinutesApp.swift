@@ -32,6 +32,7 @@ enum Main {
                 ? "Showing the preview in the Minutes that's already open."
                 : "The Minutes that's open is an older version. Quit it from its menu bar item, open Minutes again, then run this again.")
         } else {
+            MainActor.assumeIsolated { Log.launched() }
             MinutesApp.main()
         }
     }
@@ -77,6 +78,9 @@ struct MinutesApp: App {
             CommandGroup(replacing: .appSettings) {
                 SettingsLink { Text("Settings") }
                     .keyboardShortcut(",", modifiers: .command)
+            }
+            CommandGroup(replacing: .help) {
+                Button("Show Log in Finder") { Log.show() }
             }
             CommandGroup(after: .sidebar) {
                 Button(model.curtainDrawn ? "Open Curtain" : "Draw Curtain") {
@@ -124,6 +128,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor private static func isAppWindow(_ w: NSWindow) -> Bool {
         w.styleMask.contains(.titled) && !(w is NSPanel)
     }
+
+    func applicationWillTerminate(_ notification: Notification) { Log.quit() }
 
     /// Quitting mid-meeting finishes the transcript and saves before the app goes away.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

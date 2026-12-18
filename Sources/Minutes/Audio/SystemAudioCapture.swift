@@ -20,10 +20,12 @@ final class SystemAudioCapture {
 
     /// The Mac's output changed (or runs at a new rate, as Bluetooth headsets do when their microphone
     /// turns on): the capture is tied to the old one and has to be set up again.
-    var isStale: Bool {
-        guard let now = AudioDevices.defaultOutput else { return true }
-        return now != device || AudioDevices.sampleRate(now) != deviceRate
-            || Date().timeIntervalSince(lastSound.withLock { $0 }) > 4
+    /// Nil while all is well, otherwise what happened.
+    var staleReason: String? {
+        guard let now = AudioDevices.defaultOutput else { return "no output device" }
+        if now != device { return "the output changed" }
+        if AudioDevices.sampleRate(now) != deviceRate { return "the output's rate changed" }
+        return Date().timeIntervalSince(lastSound.withLock { $0 }) > 4 ? "nothing arrived for 4 s" : nil
     }
 
     func start(handler: @escaping (AVAudioPCMBuffer) -> Void) throws {

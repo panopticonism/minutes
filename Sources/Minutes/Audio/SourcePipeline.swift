@@ -18,7 +18,11 @@ final class SourcePipeline: @unchecked Sendable {
     private var lastLevel = Date.distantPast
     private var receivedAudio = false
     private var lastArrival: Date?
+    private var seconds: TimeInterval = 0
+    private var fileFailed = false
 
+    /// For the log: how much audio there was, gaps filled in. Safe from any thread.
+    var secondsOfAudio: TimeInterval { queue.sync { seconds } }
     /// When audio last arrived, if any has. Safe from any thread.
     var lastAudio: Date? { queue.sync { lastArrival } }
     /// Whether any audio has arrived yet. Safe from any thread.
@@ -43,6 +47,7 @@ final class SourcePipeline: @unchecked Sendable {
             receivedAudio = true
             lastArrival = arrived
             for steady in track.add(buffer, arrived: arrived) {
+                seconds += Double(steady.frameLength) / steady.format.sampleRate
                 transcriber.append(steady)
                 write(steady)
             }
@@ -61,10 +66,16 @@ final class SourcePipeline: @unchecked Sendable {
 
     private func write(_ buffer: AVAudioPCMBuffer) {
         guard let audioURL else { return }
-        if file == nil {
-            file = try? AVAudioFile(forWriting: audioURL, settings: SteadyTrack.fileSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        do {
+            if file == nil {
+                file = try AVAudioFile(forWriting: audioURL, settings: SteadyTrack.fileSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            }
+            try file?.write(from: buffer)
+            fileFailed = false
+        } catch {
+            if !fileFailed { Log.problem(.audio, "writing \(audioURL.lastPathComponent)", error) } // once, not for every buffer
+            fileFailed = true
         }
-        try? file?.write(from: buffer)
     }
 
     /// Drains queued audio, then lets the transcriber finalize.

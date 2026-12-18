@@ -36,8 +36,9 @@ final class AppModel {
                 chat.stop()
                 showingAsk = false
             }
+            Log.write(.app, "AI access \(Log.on(claudeAccess))")
             do { try store.saveSettings(SharedSettings(claudeAccess: claudeAccess)) }
-            catch { errorMessage = "Couldn't save the setting: \(error.localizedDescription)" }
+            catch { fail("Couldn't save the setting", error) }
         }
     }
 
@@ -73,8 +74,14 @@ final class AppModel {
         watcher = DirectoryWatcher(url: store.meetingsDir) { [weak self] in
             Task { @MainActor in self?.externalChange() }
         }
-        calls.onStart = { [weak self] call in self?.callStarted(call) }
-        calls.onEnd = { [weak self] call in self?.callEnded(call) }
+        calls.onStart = { [weak self] call in
+            Log.write(.calls, "\(call.appName) call started")
+            self?.callStarted(call)
+        }
+        calls.onEnd = { [weak self] call in
+            Log.write(.calls, "\(call.appName) call ended")
+            self?.callEnded(call)
+        }
         calls.start()
         GlobalKeys.update(model: self)
 
@@ -94,6 +101,12 @@ final class AppModel {
         if let mode = ["--preview-upcoming", "--preview-call", "--preview-trouble", "--preview-ending", "--preview-login"].first(where: args.contains) {
             preview(mode)
         }
+    }
+
+    /// Tells the user about a failure and puts it in the log. `logged` replaces words the log shouldn't have.
+    func fail(_ what: String?, _ error: Error, logged: String? = nil) {
+        errorMessage = [what, error.localizedDescription].compactMap { $0 }.joined(separator: ": ")
+        Log.problem(.app, logged ?? what ?? "error", error)
     }
 
     static let previewNote = Notification.Name("local.minutes.preview")
@@ -152,6 +165,7 @@ final class AppModel {
                 session.call = call
             } else if session.call == nil, Date().timeIntervalSince(session.meeting.startedAt) < 5 * 60 {
                 session.call = call // recording was started first, then the call was joined
+                Log.write(.calls, "this recording is of the \(call.appName) call")
             }
             return
         }
@@ -184,6 +198,7 @@ final class AppModel {
         let end = Date().addingTimeInterval(Self.endingCountdown)
         endedCall = call
         session.call = nil
+        Log.write(.calls, "recording stops in \(Int(Self.endingCountdown)) s")
         CallPrompt.showEnding(appName: call.appName, at: end,
                               stop: { [weak self] in Task { await self?.stopRecording() } },
                               keep: { [weak self] in self?.cancelEnding() })
@@ -202,6 +217,7 @@ final class AppModel {
         ending?.cancel()
         ending = nil
         endedCall = nil
+        Log.write(.calls, "countdown cancelled")
         CallPrompt.hide()
     }
 
@@ -302,7 +318,7 @@ final class AppModel {
         guard var f = folder(id: id) else { return }
         f.hiddenFromClaude = hidden
         do { try store.updateFolder(f); reload(); revision += 1 }
-        catch { errorMessage = error.localizedDescription }
+        catch { fail(nil, error, logged: "Couldn't change the folder") }
     }
 
     func deleteFolder(_ id: String) {
@@ -311,7 +327,7 @@ final class AppModel {
             if scope == .folder(id) { scope = .all }
             reload()
             revision += 1
-        } catch { errorMessage = "Couldn't delete the folder: \(error.localizedDescription)" }
+        } catch { fail("Couldn't delete the folder", error) }
     }
 
     func move(_ meetingIDs: [String], to folderID: String?) {
@@ -325,7 +341,7 @@ final class AppModel {
             }
             reload()
             revision += 1
-        } catch { errorMessage = "Couldn't move the meeting: \(error.localizedDescription)" }
+        } catch { fail("Couldn't move the meeting", error) }
     }
 
     // MARK: Recording
@@ -373,7 +389,7 @@ final class AppModel {
                 throw error
             }
         } catch {
-            errorMessage = error.localizedDescription
+            fail(nil, error, logged: "Couldn't start recording")
         }
     }
 
@@ -421,6 +437,7 @@ final class AppModel {
                 let offset = store.meeting(id: id)?.meetingTime(0, speaker: .them) ?? 0
                 let (labelled, keys) = Voices.assignment(found.turns.map { $0.shifted(by: offset) }, to: segments)
                 if labelled != segments { try store.saveTranscript(labelled, id: id) }
+                Log.write(.transcript, "\(id): \(Set(found.turns.map(\.speaker)).count) speakers found on the other side")
                 // Keep each voice's embedding with the meeting, so naming a speaker later teaches Minutes the voice.
                 var embeddings: [String: [Float]] = [:]
                 for (speaker, key) in keys { if let e = found.voices[speaker] { embeddings[key] = e } }
@@ -433,7 +450,11 @@ final class AppModel {
                     errorMessage = (voices > 1 ? "Found \(voices) speakers on the other side." : "Only one speaker found on the other side.") + named
                 }
             } catch {
-                if !quiet { errorMessage = "Couldn't tell the speakers apart: \(error.localizedDescription)" }
+                if quiet {
+                    Log.problem(.transcript, "telling the speakers apart", error)
+                } else {
+                    fail("Couldn't tell the speakers apart", error)
+                }
             }
         }
     }
@@ -506,6 +527,7 @@ final class AppModel {
                 let chapters = try await ChapterMaker.chapters(for: segments, names: m.speakerNamer(for: segments)) { [weak self] done in
                     self?.makingChapters[id] = done
                 }
+                Log.write(.transcript, "\(id): \(chapters.count) chapters made")
                 guard !chapters.isEmpty else {
                     errorMessage = "Couldn't find separate subjects in this meeting."
                     return
@@ -513,7 +535,7 @@ final class AppModel {
                 try store.saveChapters(chapters, id: id)
                 revision += 1
             } catch {
-                errorMessage = "Couldn't generate chapters: \(error.localizedDescription)"
+                fail("Couldn't generate chapters", error)
             }
         }
     }
@@ -538,6 +560,7 @@ final class AppModel {
                         Task { @MainActor [weak self] in if self?.transcribing[id] != nil { self?.transcribing[id] = done } }
                     }
                 }.value
+                Log.write(.transcript, "\(id): \(result.segments.count) lines transcribed from saved audio, \(result.repaired.count) files put back to normal speed")
                 guard !result.segments.isEmpty else {
                     errorMessage = "No speech was found in the saved audio."
                     return
@@ -556,14 +579,14 @@ final class AppModel {
                 }
                 if Prefs.separatesSpeakers, SpeakerSeparation.isAvailable, files[.them] != nil { findSpeakers(id, quiet: true) }
             } catch {
-                errorMessage = "Couldn't transcribe the audio: \(error.localizedDescription)"
+                fail("Couldn't transcribe the audio", error)
             }
         }
     }
 
     func removeChapters(_ id: String) {
         do { try store.saveChapters([], id: id); revision += 1 }
-        catch { errorMessage = "Couldn't remove the chapters: \(error.localizedDescription)" }
+        catch { fail("Couldn't remove the chapters", error) }
     }
 
     /// Names voices Minutes has heard before (you named them in an earlier meeting). Speakers you've
@@ -582,7 +605,7 @@ final class AppModel {
                 for (key, name) in names where m.speakerNames[key] == nil { m.speakerNames[key] = name }
             }
         } catch {
-            errorMessage = "Couldn't save the recognised speakers: \(error.localizedDescription)"
+            fail("Couldn't save the recognised speakers", error)
             return []
         }
         reload()
@@ -596,7 +619,7 @@ final class AppModel {
             try store.learnVoice(name, sample: sample)
             voiceprintsRevision += 1
         } catch {
-            errorMessage = "Couldn't remember \(name)'s voice: \(error.localizedDescription)"
+            fail("Couldn't remember \(name)'s voice", error, logged: "Couldn't remember a voice")
         }
     }
 
@@ -610,7 +633,7 @@ final class AppModel {
             try store.save(meeting)
             reload()
         } catch {
-            errorMessage = error.localizedDescription
+            fail(nil, error, logged: "Couldn't save the meeting")
         }
     }
 
@@ -621,7 +644,7 @@ final class AppModel {
             if selection == id { selection = nil }
             reload()
         } catch {
-            errorMessage = "Couldn't move the meeting to the Trash: \(error.localizedDescription)"
+            fail("Couldn't move the meeting to the Trash", error)
         }
     }
 

@@ -73,6 +73,7 @@ enum SelfTest {
                 for w in session.warnings { print("Warning: \(w)") }
                 print("Segments: \(session.segments.count)")
                 print(TranscriptFormatter.transcriptText(store.transcript(id: meeting.id)))
+                Log.file.flush()
                 exit(0)
             } catch {
                 print("Self-test failed: \(error.localizedDescription)")

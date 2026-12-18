@@ -16,9 +16,12 @@ final class MicCapture {
 
     /// The microphone changed or stopped, so this capture no longer records the right thing (or anything).
     /// The audio engine stops itself when its device or that device's format changes, and doesn't start again.
-    var isStale: Bool {
-        guard let now = AudioDevices.defaultInput else { return true }
-        return now != device || !engine.isRunning || Date().timeIntervalSince(lastSound.withLock { $0 }) > 4
+    /// Nil while all is well, otherwise what happened.
+    var staleReason: String? {
+        guard let now = AudioDevices.defaultInput else { return "no input device" }
+        if now != device { return "the input changed" }
+        if !engine.isRunning { return "the audio engine stopped" }
+        return Date().timeIntervalSince(lastSound.withLock { $0 }) > 4 ? "nothing arrived for 4 s" : nil
     }
 
     func start(echoCancellation: Bool, handler: @escaping (AVAudioPCMBuffer) -> Void) throws {
@@ -28,7 +31,7 @@ final class MicCapture {
                 echoCancellationActive = true
                 return
             } catch {
-                NSLog("Minutes: echo cancellation unavailable (\(error.localizedDescription)); recording the mic without it")
+                Log.problem(.audio, "echo cancellation is unavailable, recording the microphone without it", error)
                 teardown()
                 engine = AVAudioEngine()
             }

@@ -68,7 +68,7 @@ final class RecordingSession {
     private(set) var levels: [Speaker: Float] = [:]
     private(set) var phase: Phase = .preparing("Starting…")
     private(set) var elapsed: TimeInterval = 0
-    private(set) var warnings: [String] = [] { didSet { if warnings != oldValue { saveWarnings() } } }
+    private(set) var warnings: [String] = [] { didSet { if warnings != oldValue { saveWarnings(); logWarnings(since: oldValue) } } }
     /// Sides no audio is coming from right now, though they should be recording.
     private(set) var stopped: Set<Speaker> = []
     /// What each side is picking up, for the menu bar. Changes far less often than `levels`.
@@ -106,6 +106,8 @@ final class RecordingSession {
     @ObservationIgnored private var troubles: [Speaker: (message: String, retry: Date)] = [:]
     @ObservationIgnored private var micAllowed = false
     @ObservationIgnored private var micRestarts: [Date] = []
+    /// How often each side was set up, so one that keeps failing doesn't fill the log.
+    @ObservationIgnored private var setups: [Speaker: Int] = [:]
     @ObservationIgnored private var pausedAt: Date?
     @ObservationIgnored private var pausedTotal: TimeInterval = 0
 
@@ -124,6 +126,10 @@ final class RecordingSession {
     /// Keeps the warnings with the meeting, so what went wrong can still be read afterwards.
     private func saveWarnings() {
         if let m = try? store.updateMeeting(id: meeting.id, { $0.warnings = warnings }) { meeting = m }
+    }
+
+    private func logWarnings(since old: [String]) {
+        for w in warnings where !old.contains(w) { Log.write(.recording, "WARNING \(w)") }
     }
 
     /// Picks up changes made elsewhere (the AI renamed the meeting, or it was filed in a folder).
@@ -165,6 +171,7 @@ final class RecordingSession {
             $0.startedAt = Date()
         }
 
+        Log.write(.recording, "started \(meeting.id), transcribing in \(locale.identifier)")
         phase = .preparing("Starting audio…")
         activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
                                                          reason: "Recording a meeting")
@@ -209,6 +216,7 @@ final class RecordingSession {
         let mayHearMac = await SystemAudioPermission.request()
         // Paused or stopped again while macOS was asked: leave everything off.
         guard !isPaused, phase != .finishing, phase != .done else { return }
+        Log.write(.audio, "allowed to hear: microphone \(mayHearMic ? "yes" : "no"), Mac audio \(mayHearMac ? "yes" : "no")")
         activeSources = []
         denied = []
         micAllowed = mayHearMic
@@ -261,9 +269,23 @@ final class RecordingSession {
             message = "\(what): \(error.localizedDescription)"
             troubles[speaker] = (message!, Date().addingTimeInterval(2))
         }
+        logSetup(speaker, problem: message)
         guard old != message else { return }
         if let old { warnings.removeAll { $0 == old } }
         if let message { warn(message) }
+    }
+
+    private func logSetup(_ speaker: Speaker, because reason: String? = nil, problem: String? = nil) {
+        if reason == nil { setups[speaker, default: 0] += 1 }
+        let n = setups[speaker] ?? 0
+        guard n <= 5 || n.isMultiple(of: 50) else { return }
+        let side = speaker == .me ? "microphone" : "Mac audio"
+        if let reason {
+            Log.write(.audio, "\(side): \(reason), setting it up again")
+        } else {
+            let device = AudioDevices.describe(speaker == .me ? AudioDevices.defaultInput : AudioDevices.defaultOutput)
+            Log.write(.audio, "\(side) \(problem == nil ? "on" : "FAILED on") \(device) (setup \(n))")
+        }
     }
 
     private func warn(_ message: String) {
@@ -278,7 +300,8 @@ final class RecordingSession {
         // Turning a headset's microphone on can itself stop the capture; if that repeats, leave it longer to settle.
         micRestarts.removeAll { Date().timeIntervalSince($0) > 20 }
         let settled = micRestarts.last.map { Date().timeIntervalSince($0) >= Double(micRestarts.count - 1) } ?? true
-        if micAllowed, due(.me), settled, mic?.isStale ?? true {
+        if micAllowed, due(.me), settled, let reason = mic == nil ? "not running" : mic?.staleReason {
+            logSetup(.me, because: reason)
             micRestarts.append(Date())
             if let mic, mic.echoCancellationActive, !mic.hasHeard { skipEchoCancellation = true }
             mic?.stop()
@@ -287,7 +310,8 @@ final class RecordingSession {
             startMic(prefs)
         }
         // After the microphone: turning on a headset's microphone can change its output too.
-        if due(.them), system?.isStale ?? true {
+        if due(.them), let reason = system == nil ? "not running" : system?.staleReason {
+            logSetup(.them, because: reason)
             system?.stop()
             system = nil
             pipelines[.them]?.interrupt()
@@ -308,6 +332,7 @@ final class RecordingSession {
     /// Switches both sources off. The paused stretch is left out of the transcript, the audio and the timer.
     func pause() {
         guard phase == .recording, !isPaused else { return }
+        Log.write(.recording, "paused")
         isPaused = true
         pausedAt = Date()
         mic?.stop()
@@ -325,6 +350,7 @@ final class RecordingSession {
         if let pausedAt { pausedTotal += Date().timeIntervalSince(pausedAt) }
         pausedAt = nil
         isPaused = false
+        Log.write(.recording, "resumed")
         for speaker in Speaker.allCases { watches[speaker]?.reset(Date()) }
         await startCaptures(prefs)
     }
@@ -362,7 +388,16 @@ final class RecordingSession {
         }
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
+        logEnd()
         phase = .done
+    }
+
+    private func logEnd() {
+        let sides = Speaker.allCases.map { speaker in
+            let lines = segments.filter { $0.speaker == speaker }.count
+            return "\(speaker == .me ? "microphone" : "Mac audio") \(Int(pipelines[speaker]?.secondsOfAudio ?? 0)) s of audio and \(lines) lines"
+        }
+        Log.write(.recording, "stopped \(meeting.id) after \(Int(meeting.duration ?? 0)) s (paused \(Int(pausedTotal)) s): \(sides.joined(separator: ", "))")
     }
 
     private func abandon() async {

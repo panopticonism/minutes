@@ -36,6 +36,11 @@ struct GeneralSettings: View {
                 Text(loginError ?? "Minutes starts in the menu bar, ready for your next meeting. Closing the window always leaves it there; choose Quit Minutes from its menu to stop it.")
                     .font(.caption).foregroundStyle(loginError == nil ? .secondary : Color.red)
             }
+            Section("Log") {
+                Button("Show Log in Finder") { Log.show() }
+                Text("What Minutes did and what went wrong, for tracking down problems. It never holds what was said, meeting titles or people's names, and it stays on this Mac.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .onAppear { loginItem = LoginItem.isEnabled }

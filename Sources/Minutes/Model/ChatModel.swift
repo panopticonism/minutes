@@ -76,6 +76,7 @@ final class ChatModel {
         let engine: ChatEngine
         do { engine = try ChatEngines.make(kind, store: store) }
         catch {
+            Log.problem(.ask, "starting \(kind.rawValue)", error)
             answer.error = error.localizedDescription
             update(chat.id, answer)
             return
@@ -88,6 +89,8 @@ final class ChatModel {
         let prompt = ChatPrompt.prompt(history: history, question: question, context: chat.context)
         task = Task { [weak self] in
             var live = answer
+            let began = Date()
+            var outcome = "answered"
             do {
                 for try await event in engine.run(prompt: prompt) {
                     switch event {
@@ -99,9 +102,14 @@ final class ChatModel {
                 }
             } catch is CancellationError {
                 live.error = live.text.isEmpty ? "Stopped." : nil
+                outcome = "stopped"
             } catch {
                 live.error = error.localizedDescription
+                // Only the kind of error: an AI tool's own message may quote the question or a meeting.
+                let e = error as NSError
+                outcome = "PROBLEM \(e.domain) \(e.code)"
             }
+            Log.write(.ask, "\(kind.rawValue): \(outcome) after \(Int(Date().timeIntervalSince(began))) s")
             if Task.isCancelled, live.text.isEmpty { live.error = "Stopped." }
             self?.update(chatID, live)
             self?.runningChatID = nil
