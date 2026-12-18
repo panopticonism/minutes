@@ -65,11 +65,11 @@ The app is ad-hoc signed. macOS ties permissions to the signature, so after a re
 
 **If a side stops recording:** Minutes keeps trying to bring it back, shows a card over whatever you're doing (left out of screen sharing) and says so in the menu bar. What was missed is noted on the saved meeting.
 
-**Calls:** when Zoom, Teams, Webex, FaceTime, Slack, Discord, Skype or a browser (Meet and others) starts using the microphone, a small card asks whether to record. *Settings → Recording → Calls* can make it start recording by itself, or do nothing, and can stop the recording when the call ends.
+**Calls:** when Zoom, Teams, Webex, FaceTime, Slack, Discord, Skype or a browser (Meet and others) starts using the microphone, a small card asks whether to record. *Settings → Recording → Calls* can make it start recording by itself, or do nothing, and can stop the recording when the call ends: a card counts down 15 seconds first, with *Keep Recording* if you aren't done. That also works when you start recording up to five minutes before joining. Minutes has to be open to notice a call, if only in the menu bar; after your first recording it offers to open at login.
 
 **Calendar:** turn on *Name meetings from my calendar* and a recording made during an event takes its title, and the invited people show under the title ("With Dana, Lars +1").
 
-**Afterwards:** in the transcript, click a speaker label to say who said a line, add a speaker or rename one ("Them" → "Dana"); the pencil (or right-click → *Edit Words*) fixes a line's words. The player has a speed menu (0.75×–2×).
+**Afterwards:** in the transcript, click a speaker label to say who said a line, add a speaker or rename one ("Them" → "Dana"); **Edit** beside a line (or right-click → *Edit Words*) corrects its words, and the rest of the line keeps its timing. When two people ended up in one line, put the cursor where the second one starts and choose *Split at Cursor*. The player has a speed menu (0.75×–2×).
 
 **Several people on the other side:** after a meeting, Minutes listens to the saved audio of the other side and labels each line Speaker 1, Speaker 2, Speaker 3… (a "Finding speakers…" note shows while it works). Rename them from a speaker label. *Find Speakers* in a meeting's ⋯ menu does the same for older meetings, and *Settings → Recording* can turn it off. It needs the audio, so it doesn't run when *Keep audio recordings* is off.
 

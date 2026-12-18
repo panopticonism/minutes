@@ -322,34 +322,19 @@ struct MeetingDetailView: View {
                 meeting?.speakerName(key, among: keys) ?? Voices.defaultName(key, among: keys)
             },
             voices: Voices.sorted(segments.map(\.voiceKey) + ["me", "them"]),
-            setText: { turn, text in editTurn(turn, text) },
+            setText: { turn, text, split in editTurn(turn, text, split) },
             setVoice: { turn, key in setVoice(turn, key) },
             rename: { key, name in renameVoice(key, name) })
     }
 
-    /// The turn's words go into its first segment, which takes the turn's whole time span; empty text removes it.
-    private func editTurn(_ turn: Turn, _ text: String) {
-        let ids = Set(turn.segmentIDs)
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let first = segments.firstIndex(where: { ids.contains($0.id) }) else { return }
-        if t.isEmpty {
-            segments.removeAll { ids.contains($0.id) }
-        } else {
-            let end = segments.filter { ids.contains($0.id) }.map(\.end).max() ?? segments[first].end
-            segments[first].text = t
-            segments[first].end = end
-            let keep = segments[first].id
-            segments.removeAll { ids.contains($0.id) && $0.id != keep }
-        }
+    private func editTurn(_ turn: Turn, _ text: String, _ split: (word: Int, voice: String)?) {
+        segments = TranscriptEdit.apply(text, to: turn.segmentIDs, in: segments, split: split)
         saveTranscript()
     }
 
     private func setVoice(_ turn: Turn, _ key: String) {
         let ids = Set(turn.segmentIDs)
-        for i in segments.indices where ids.contains(segments[i].id) {
-            segments[i].speaker = Voices.speaker(of: key)
-            segments[i].voice = key == "me" || key == "them" ? nil : key
-        }
+        for i in segments.indices where ids.contains(segments[i].id) { segments[i] = segments[i].said(by: key) }
         saveTranscript()
     }
 
@@ -455,7 +440,8 @@ struct TranscriptEditing {
     var names: (String) -> String
     /// Voice keys to offer, in order: me, them, them-2…
     var voices: [String]
-    var setText: (Turn, String) -> Void
+    /// New words for a turn and, when split, the word from which the rest was said by another voice.
+    var setText: (Turn, String, (word: Int, voice: String)?) -> Void
     var setVoice: (Turn, String) -> Void
     var rename: (String, String) -> Void
 
@@ -574,6 +560,8 @@ struct TurnView: View {
     var turn: Turn?
 
     @State private var draft: String?
+    /// Where the cursor is in `draft`, in UTF-16 units, as the text editor itself reports it.
+    @State private var cursor: Int?
     @State private var hovering = false
     @State private var renaming: String?
     @State private var newName = ""
@@ -606,12 +594,12 @@ struct TurnView: View {
                         .foregroundStyle(Palette.inkTertiary)
                 }
                 if editing != nil, draft == nil {
-                    Button { startEditing() } label: { Image(systemName: "pencil") }
+                    Button { startEditing() } label: {
+                        Label("Edit", systemImage: "pencil").labelStyle(.titleAndIcon).font(.system(size: 11))
+                    }
                         .buttonStyle(.plain)
-                        .foregroundStyle(Palette.inkTertiary)
-                        .opacity(hovering ? 1 : 0)
-                        .help("Edit these words")
-                        .accessibilityLabel("Edit")
+                        .foregroundStyle(hovering ? Palette.accent : Palette.inkTertiary)
+                        .help("Correct these words, or split them between two people")
                 }
             }
             if draft != nil {
@@ -623,16 +611,38 @@ struct TurnView: View {
                         .focused($fieldFocused)
                         .onSubmit { save() }
                         .onExitCommand { draft = nil }
+                        .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
+                            guard fieldFocused, let editor = note.object as? NSTextView,
+                                  editor.isFieldEditor, editor.string == draft else { return }
+                            cursor = editor.selectedRange().location
+                        }
                         .padding(8)
                         .background(Palette.paperRaised, in: RoundedRectangle(cornerRadius: 6))
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.accent.opacity(0.7), lineWidth: 1.5))
                     HStack(spacing: 8) {
                         Button("Save") { save() }.buttonStyle(HeaderButtonStyle(prominent: true))
                         Button("Cancel") { draft = nil }.buttonStyle(HeaderButtonStyle())
+                        if let editing {
+                            Menu("Split at Cursor") {
+                                Section("The rest was said by") {
+                                    ForEach(editing.voices.filter { $0 != voice }, id: \.self) { key in
+                                        Button(editing.names(key)) { save(splitFor: key) }
+                                    }
+                                    Button("New Speaker") { save(splitFor: editing.newVoiceKey) }
+                                }
+                            }
+                            .menuStyle(.button)
+                            .buttonStyle(HeaderButtonStyle())
+                            .fixedSize()
+                            .disabled(splitWord == nil)
+                            .help("Two people in one line? Click where the second one starts, then pick who it is.")
+                        }
                         Text("Return saves · Esc cancels · empty removes the line")
                             .font(.system(size: 11))
                             .foregroundStyle(Palette.inkTertiary)
                     }
+                    // The transcript's text is selectable; here that would let a button's own label take the cursor.
+                    .textSelection(.disabled)
                 }
                 .frame(maxWidth: 680, alignment: .leading)
             } else {
@@ -655,7 +665,8 @@ struct TurnView: View {
                 Menu("Speaker") { speakerMenu(editing, turn) }
             }
         }
-        .accessibilityElement(children: .combine)
+        // Each control on its own, so VoiceOver can reach Edit, the speaker and the text field.
+        .accessibilityElement(children: .contain)
         .accessibilityActions {
             if editing != nil { Button("Edit") { startEditing() } }
         }
@@ -691,13 +702,32 @@ struct TurnView: View {
     }
 
     private func startEditing() {
+        cursor = nil
         draft = text
-        DispatchQueue.main.async { fieldFocused = true }
+        DispatchQueue.main.async {
+            fieldFocused = true
+            // Focusing selects everything, and the next key would wipe the line: put the cursor at the end.
+            DispatchQueue.main.async {
+                guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor else { return }
+                editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+            }
+        }
     }
 
     private func save() {
-        if let turn, let draft, draft != text { editing?.setText(turn, draft) }
+        if let turn, let draft, draft != text { editing?.setText(turn, draft, nil) }
         draft = nil
+    }
+
+    private func save(splitFor key: String) {
+        if let turn, let draft, let word = splitWord { editing?.setText(turn, draft, (word, key)) }
+        draft = nil
+    }
+
+    /// The word the cursor is before, when there are words on both sides of it.
+    private var splitWord: Int? {
+        guard let draft, let cursor else { return nil }
+        return TranscriptEdit.splitWord(at: cursor, in: draft)
     }
 }
 
