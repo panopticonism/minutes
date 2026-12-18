@@ -18,7 +18,7 @@ Record a meeting, transcribe it on the Mac while it happens, keep the user's own
 
 ## Positioning
 
-A private alternative to Granola and MacWhisper. Audio never leaves the Mac: it's captured with a Core Audio process tap (no bot joins the call) and transcribed by Apple's on-device speech model. The app runs no AI of its own: its Ask view drives the user's own agent (Claude Code, opencode, any CLI) or a model server on the Mac, and any MCP app can connect through a local stdio server. Every route sees only meetings the user hasn't hidden. Agent-agnostic by design: nothing is tied to one AI vendor.
+A privacy-first meeting recorder. Audio never leaves the Mac: it's captured with a Core Audio process tap (no bot joins the call) and transcribed by Apple's on-device speech model. The app runs no AI of its own: its Ask view drives the user's own agent (Claude Code, opencode, any CLI) or a model server on the Mac, and any MCP app can connect through a local stdio server. Every route sees only meetings the user hasn't hidden. Agent-agnostic by design: nothing is tied to one AI vendor.
 
 ## Operating Context
 
