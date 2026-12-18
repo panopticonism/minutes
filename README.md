@@ -2,6 +2,8 @@
 
 A private meeting recorder for macOS, in the spirit of Granola and MacWhisper. It records your microphone and your Mac's audio, transcribes both live on the Mac, and keeps your own notes next to the transcript. Ask questions about meetings right in the app (Ask, at the top of the sidebar), using Claude Code, opencode, another agent or a model running on your Mac. Any MCP-capable AI app can read meetings too, through a local MCP server.
 
+![Minutes showing a meeting's transcript, with chapters, named speakers and playback. The meetings are made up.](docs/screenshot.png)
+
 ## Privacy
 
 - **Recording and transcription happen on this Mac.** Audio goes from Core Audio straight to Apple's on-device speech model (SpeechAnalyzer). The MCP server talks over stdio only and opens no port. Minutes' only network code is the Local model engine, which talks to a model server on this Mac and refuses any other address.
@@ -69,7 +71,7 @@ The app is ad-hoc signed. macOS ties permissions to the signature, so after a re
 
 **Calendar:** turn on *Name meetings from my calendar* and a recording made during an event takes its title, and the invited people show under the title ("With Dana, Lars +1").
 
-**Afterwards:** in the transcript, click a speaker label to say who said a line, add a speaker or rename one ("Them" → "Dana"); **Edit** beside a line (or right-click → *Edit Words*) corrects its words, and the rest of the line keeps its timing. When two people ended up in one line, put the cursor where the second one starts and choose *Split at Cursor*. The player has a speed menu (0.75×–2×).
+**Afterwards:** in the transcript, click a speaker label to say who said a line, add a speaker or rename one ("Them" → "Dana"); the pencil that appears when you point at a line (or right-click → *Edit Words*) corrects its words, and the rest of the line keeps its timing. When two people ended up in one line, put the cursor where the second one starts and choose *Split at Cursor*. When someone talks for a while, the text is split into paragraphs where they paused between sentences. The player has a speed menu (0.75×–2×).
 
 **Several people on the other side:** after a meeting, Minutes listens to the saved audio of the other side and labels each line Speaker 1, Speaker 2, Speaker 3… (a "Finding speakers…" note shows while it works). Rename them from a speaker label. *Find Speakers* in a meeting's ⋯ menu does the same for older meetings, and *Settings → Recording* can turn it off. It needs the audio, so it doesn't run when *Keep audio recordings* is off.
 
@@ -82,6 +84,8 @@ The app is ad-hoc signed. macOS ties permissions to the signature, so after a re
 **Words and names:** *Settings → Recording → Words and names* takes one term per line. Apple's on-device model ignores custom-word hints, so Minutes corrects the text afterwards: close mishearings that aren't real words ("Kubernet's" → "Kubernetes") are fixed by sound, and `heard -> meant` lines fix exact phrases. Invited people's names are added automatically. Lists made later can be applied to a meeting with *Fix Words in Transcript* in its ⋯ menu.
 
 On speakers instead of headphones, the mic also hears the other side. Minutes drops "Me" lines that repeat what "Them" said a moment earlier. macOS echo cancellation is an extra, experimental setting: on some audio setups it fails and leaves the mic silent, so it's off by default.
+
+**If something goes wrong:** *Help → Show Log in Finder* (also in *Settings → General*) opens `Logs/minutes.log`. It notes what Minutes did and what failed: permissions, which kind of microphone and output were used, recordings starting and stopping, calls noticed, and errors. It never holds what was said, meeting titles, or names of people, folders or devices. It stays on this Mac, owner-only, and never takes more than about 2 MB.
 
 ## Ask about meetings
 
