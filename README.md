@@ -8,7 +8,7 @@ A privacy-first meeting recorder for macOS. It records your microphone and your 
 
 - **Recording, transcription, speakers and chapters all happen on this Mac.** No bot joins the call.
 - **Meetings are plain files** in `~/Library/Application Support/Minutes/`, readable only by you.
-- **Only an AI you ask can take text off the Mac**, to its own provider. With a local model nothing leaves. Hide a meeting or a folder from AI, or turn AI access off under *Settings → AI*.
+- **Only an AI you ask can take text off the Mac**, to its own provider. With a model that runs on your Mac, nothing leaves. Hide a meeting or a folder from AI, or turn AI access off under *Settings → AI*.
 - **Audio is kept** so you can play it back. *Settings → Recording* can discard it after transcription.
 
 ## Install
@@ -37,8 +37,8 @@ Press **⌘J** and pick an engine under the question box:
 | Engine | What runs | Where meeting text goes |
 |---|---|---|
 | Claude Code | Your `claude`, with only the Minutes tools | Anthropic |
-| opencode | Your `opencode`, without shell, edits or web | That model's provider |
-| Local model | Ollama or LM Studio on this Mac | Nowhere |
+| opencode | Your `opencode`, with only the Minutes tools | That model's provider |
+| Ollama or LM Studio | A model on this Mac, or one of Ollama's cloud models if you allow them | Nowhere, or Ollama for a cloud model |
 | Custom command | Any other command-line agent | That agent's provider |
 
 ## Connect other AI apps

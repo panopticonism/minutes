@@ -270,7 +270,11 @@ private struct Composer: View {
     @FocusState private var focused: Bool
     @State private var highlighted = 0
 
+    @AppStorage(ChatPrefs.localModel) private var localModel = ""
+    @AppStorage(ChatPrefs.knownCloudModel) private var knownCloudModel = ""
+
     private var kind: EngineKind { EngineKind(rawValue: engine) ?? .claudeCode }
+    private var cloud: Bool { ChatPrefs.isCloud(localModel, known: knownCloudModel) }
 
     /// What's typed after a leading "/", while picking a saved prompt.
     private var slashQuery: String? {
@@ -358,9 +362,9 @@ private struct Composer: View {
                 .pickerStyle(.menu)
                 .fixedSize()
                 .help("Which AI answers. Set models and commands in Settings → AI.")
-                Image(systemName: kind.symbol)
-                    .foregroundStyle(kind == .localServer ? Palette.them : Palette.inkTertiary)
-                Text(kind.destination)
+                Image(systemName: kind.symbol(cloud: cloud))
+                    .foregroundStyle(kind.staysOnThisMac(cloud: cloud) ? Palette.them : Palette.inkTertiary)
+                Text(kind.destination(cloud: cloud))
                     .foregroundStyle(Palette.inkTertiary)
                     .lineLimit(1)
                     .truncationMode(.tail)

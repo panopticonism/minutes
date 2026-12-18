@@ -150,6 +150,28 @@ public enum LocalAddress {
     }
 }
 
+/// Ollama also offers models that run on its own servers, through the same address on this Mac.
+public enum CloudModel {
+    /// Named as one: "gpt-oss:120b-cloud" or "kimi-k2:cloud" (Ollama's own rule).
+    public static func isNamed(_ model: String) -> Bool {
+        let parts = model.trimmingCharacters(in: .whitespaces).lowercased().split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count > 1, let tag = parts.last, !tag.contains("/") else { return false }
+        return tag == "cloud" || tag.hasSuffix("-cloud")
+    }
+
+    /// Whether Ollama's description of a model (from /api/show, or an entry of /api/tags) names a server it
+    /// runs on. This also finds a cloud model that was copied to another name.
+    public static func isDescribed(_ model: [String: Any]) -> Bool {
+        (model["remote_host"] as? String)?.isEmpty == false
+    }
+
+    /// The models in an /api/tags answer that run elsewhere.
+    public static func names(inTags data: Data) -> Set<String> {
+        let models = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["models"] as? [[String: Any]] ?? []
+        return Set(models.filter(isDescribed).flatMap { [$0["name"], $0["model"]].compactMap { $0 as? String } })
+    }
+}
+
 /// Claude Desktop's `claude_desktop_config.json`, with Minutes' MCP server added.
 public enum ClaudeDesktopConfig {
     /// The config with `mcpServers.minutes` set to `command`, everything else kept. Empty or missing data

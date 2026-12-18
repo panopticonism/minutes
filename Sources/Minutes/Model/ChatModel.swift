@@ -61,7 +61,9 @@ final class ChatModel {
         if chat.messages.isEmpty { chat.title = Chat.title(from: question) }
         chat.messages.append(ChatMessage(role: .user, text: question))
         let kind = ChatPrefs.selectedEngine
-        var answer = ChatMessage(role: .assistant, text: "", engine: kind.title, stayedOnMac: kind == .localServer)
+        let cloud = ChatPrefs.isCloud(ChatPrefs.string(ChatPrefs.localModel), known: ChatPrefs.string(ChatPrefs.knownCloudModel))
+        let staysHere = kind.staysOnThisMac(cloud: cloud)
+        var answer = ChatMessage(role: .assistant, text: "", engine: kind.title, stayedOnMac: staysHere)
         chat.messages.append(answer)
         chat.updatedAt = Date()
         put(chat)
@@ -87,8 +89,8 @@ final class ChatModel {
             update(chat.id, answer)
             return
         }
-        answer.engine = kind == .localServer ? "\(kind.title) · \(engine.name)" : kind.title
-        let history = ChatHistory(earlier, toThisMac: kind == .localServer, store: store)
+        answer.engine = kind == .localServer ? "\(cloud ? "Ollama cloud model" : "Local model") · \(engine.name)" : kind.title
+        let history = ChatHistory(earlier, toThisMac: staysHere, store: store)
         if let note = history.note { answer.steps.append(note) }
         update(chat.id, answer)
 

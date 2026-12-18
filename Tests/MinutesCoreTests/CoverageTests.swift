@@ -181,6 +181,14 @@ private func isError(_ reply: [String: Any]) -> Bool { (reply["result"] as? [Str
         #expect(CommandLineWords.split("   ").isEmpty)
     }
 
+    @Test func ollamasCloudModelsAreRecognized() {
+        for cloud in ["gpt-oss:120b-cloud", "kimi-k2:cloud", "me/Model:CLOUD", " x:1b-Cloud "] { #expect(CloudModel.isNamed(cloud), "\(cloud)") }
+        for here in ["llama3.1", "llama3.1:8b", "cloud", "cloud-chat:7b", "host:5000/my-cloud", "x:local", ""] { #expect(!CloudModel.isNamed(here), "\(here)") }
+        let tags = #"{"models":[{"name":"llama3.1:8b","model":"llama3.1:8b"},{"name":"mine:latest","model":"mine:latest","remote_model":"gpt-oss:120b","remote_host":"https://ollama.com:443"},{"name":"b","remote_host":""}]}"#
+        #expect(CloudModel.names(inTags: Data(tags.utf8)) == ["mine:latest"])
+        #expect(CloudModel.names(inTags: Data("Not found".utf8)).isEmpty)
+    }
+
     @Test func onlyThisMacIsAllowedForTheLocalModel() throws {
         for ok in ["http://localhost:11434/v1", "http://127.0.0.1:1234/v1", "http://[::1]:8080", "https://ollama.localhost/v1"] {
             #expect(throws: Never.self, "\(ok)") { try LocalAddress.validated(ok) }

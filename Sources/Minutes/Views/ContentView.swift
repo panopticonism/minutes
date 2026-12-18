@@ -121,7 +121,7 @@ struct EmptyStateView: View {
             .disabled(model.isRecording || model.isStarting)
 
             VStack(alignment: .leading, spacing: 12) {
-                Fact(symbol: "lock", text: "Audio and transcripts never leave this Mac.")
+                Fact(symbol: "lock", text: "Recorded and transcribed on this Mac. Audio never leaves it.")
                 Fact(symbol: "envelope", text: "Sharing your screen? Draw the curtain with ⌥⌘P. Recording carries on underneath.")
                 Fact(symbol: "text.bubble", text: "Ask about your meetings with ⌘J, using Claude, another agent or a local model. Hidden meetings stay hidden.")
                 Fact(symbol: "magnifyingglass", text: "Jump to any meeting, folder or chat with ⌘K.")

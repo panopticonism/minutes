@@ -131,10 +131,19 @@ private struct EngineSettings: View {
     @AppStorage(ChatPrefs.localURL) private var localURL = ChatPrefs.defaultLocalURL
     @AppStorage(ChatPrefs.localModel) private var localModel = ""
     @AppStorage(ChatPrefs.customCommand) private var customCommand = ""
+    @AppStorage(ChatPrefs.allowsCloudModels) private var allowsCloud = false
+    @AppStorage(ChatPrefs.knownCloudModel) private var knownCloudModel = ""
     @State private var localModels: [String] = []
+    @State private var cloudModels: [String] = []
     @State private var localStatus: String?
 
     private var kind: EngineKind { EngineKind(rawValue: engine) ?? .claudeCode }
+    private var cloud: Bool { isCloud(localModel) }
+    private func isCloud(_ model: String) -> Bool { cloudModels.contains(model) || ChatPrefs.isCloud(model, known: knownCloudModel) }
+
+    private var pickable: [String] {
+        Set(localModels + (allowsCloud ? cloudModels : []) + (localModel.isEmpty ? [] : [localModel])).sorted()
+    }
 
     var body: some View {
         Section {
@@ -149,17 +158,19 @@ private struct EngineSettings: View {
             case .opencode:
                 installed("opencode", name: "opencode")
                 TextField("Model", text: $opencodeModel, prompt: Text("Default (provider/model, e.g. ollama/llama3.1)"))
-                note("Runs opencode with only the Minutes tools; shell, edits and web are denied. Point it at an Ollama model to keep everything on this Mac.")
+                note("Runs opencode with the models you set up there, given only the Minutes tools: no shell, files or web.")
             case .localServer:
                 TextField("Server", text: $localURL, prompt: Text(ChatPrefs.defaultLocalURL))
                 HStack {
                     Picker("Model", selection: $localModel) {
                         if localModel.isEmpty { Text("Choose a model").tag("") }
-                        ForEach(Array(Set(localModels + (localModel.isEmpty ? [] : [localModel]))).sorted(), id: \.self) { Text($0).tag($0) }
+                        ForEach(pickable, id: \.self) { Text(isCloud($0) ? "\($0) (cloud)" : $0).tag($0) }
                     }
                     Button("Refresh") { Task { await refreshModels() } }
                 }
                 if let localStatus { note(localStatus) }
+                Toggle("Allow Ollama's cloud models", isOn: $allowsCloud)
+                note("They run on Ollama's servers, so meeting text they read leaves this Mac.")
                 note("An OpenAI-compatible server on this Mac: Ollama (localhost:11434/v1) or LM Studio (localhost:1234/v1). Minutes refuses any address that isn't this Mac. Pick a model that supports tool calling.")
             case .custom:
                 TextField("Command", text: $customCommand, prompt: Text("codex exec --skip-git-repo-check {prompt}"))
@@ -169,9 +180,11 @@ private struct EngineSettings: View {
         } header: {
             Text("Ask")
         } footer: {
-            Label(kind.destination, systemImage: kind.symbol).font(.caption).foregroundStyle(.secondary)
+            Label(kind.destination(cloud: cloud), systemImage: kind.symbol(cloud: cloud)).font(.caption).foregroundStyle(.secondary)
         }
         .task(id: kind) { if kind == .localServer { await refreshModels() } }
+        .onChange(of: localModel) { remember() }
+        .onChange(of: allowsCloud) { dropCloudModel() }
     }
 
     private func installed(_ cmd: String, name: String) -> some View {
@@ -189,14 +202,28 @@ private struct EngineSettings: View {
 
     private func refreshModels() async {
         do {
-            localModels = try await LocalServerEngine.models(baseURL: localURL)
-            localStatus = localModels.isEmpty ? "The server is running but has no models." : nil
-            if localModel.isEmpty, let first = localModels.first { localModel = first }
+            let found = try await LocalServerEngine.models(baseURL: localURL)
+            localModels = found.here
+            cloudModels = found.cloud
+            localStatus = localModels.isEmpty && cloudModels.isEmpty ? "The server is running but has no models." : nil
+            if localModel == knownCloudModel, localModels.contains(localModel) { knownCloudModel = "" }
+            remember()
+            dropCloudModel()
+            if localModel.isEmpty, let first = localModels.first { localModel = first } // never a cloud model by itself
         } catch let e as AgentError {
             localStatus = e.message
         } catch {
             localStatus = "No model server answered at \(localURL)."
         }
+    }
+
+    /// Keeps what the server said about the picked model, for the label under the question box.
+    private func remember() {
+        if cloudModels.contains(localModel) { knownCloudModel = localModel }
+    }
+
+    private func dropCloudModel() {
+        if !allowsCloud, cloud { localModel = localModels.first ?? "" }
     }
 }
 
@@ -273,10 +300,10 @@ struct PrivacySettings: View {
                 bullet("Audio is captured and transcribed on-device by macOS's speech model.")
                 bullet("Meetings, audio and chats are plain files in a folder only your user account can open.")
                 bullet("Audio is kept with each meeting so you can play it back. Turn off “Keep audio recordings” to discard it after transcription.")
-                bullet("Minutes' only network code talks to a model server on this Mac, for the Local model engine, and refuses any other address.")
+                bullet("Minutes' only network code talks to a model server on this Mac, for the Ollama or LM Studio engine, and refuses any other address.")
             }
             Section("What can leave it") {
-                bullet("When an AI reads a meeting (under Ask or in a connected app), that text goes to the AI's provider: Anthropic for Claude, OpenAI for Codex, and so on. With a local model it stays here.")
+                bullet("When an AI reads a meeting (under Ask or in a connected app), that text goes to the AI's provider: Anthropic for Claude, OpenAI for Codex, and so on. With a model that runs on this Mac it stays here.")
                 bullet("Hide a meeting (eye button) or a whole folder to keep it from every AI, or turn AI access off under AI.")
                 bullet("macOS downloads the speech model from Apple once per language.")
             }
