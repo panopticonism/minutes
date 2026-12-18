@@ -27,7 +27,10 @@ struct ContentView: View {
                     EmptyStateView()
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // The zero minimum matters: the split view also measures this at its narrowest, where wrapped text
+            // is very tall, and would otherwise grow past the window and leave every column looking empty.
+            .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity)
             .background(Palette.paper)
             .toolbarBackground(Palette.paper, for: .windowToolbar)
         }
