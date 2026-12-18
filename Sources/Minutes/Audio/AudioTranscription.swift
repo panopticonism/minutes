@@ -9,11 +9,13 @@ import Speech
 enum AudioTranscription {
     struct Result: Sendable {
         var segments: [Segment] = []
+        /// Microphone lines left out because they repeated the speakers.
+        var echoes: [Segment] = []
         /// Sides whose audio had been saved too fast, with the repaired file to put in its place.
         var repaired: [Speaker: URL] = [:]
     }
 
-    enum Failure: LocalizedError {
+    enum Failure: LoggableError {
         case noAudio
         var errorDescription: String? { "There's no saved audio for this meeting." }
     }
@@ -51,7 +53,8 @@ enum AudioTranscription {
             for var line in lines ?? [] {
                 line.start += offset
                 line.end += offset
-                TranscriptMerge.insert(line, into: &result.segments)
+                for i in line.words.indices { line.words[i].start += offset }
+                TranscriptMerge.insert(line, into: &result.segments, echoes: &result.echoes)
             }
         }
         return result
@@ -72,7 +75,8 @@ enum AudioTranscription {
                 let start = r.range.start.seconds, end = r.range.end.seconds
                 guard start.isFinite, end.isFinite else { continue }
                 progress(min(1, end / length))
-                if !text.isEmpty { lines.append(Segment(speaker: speaker, start: start, end: end, text: text)) }
+                if !text.isEmpty { lines.append(Segment(speaker: speaker, start: start, end: end, text: text,
+                                                              words: LiveTranscriber.words(in: r.text, offset: 0))) }
             }
             return lines
         }

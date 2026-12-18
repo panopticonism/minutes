@@ -9,7 +9,7 @@ import MinutesCore
 /// The models are loaded straight from the bundle, never through FluidAudio's own loader, which would
 /// download missing files: Minutes makes no network request here.
 enum SpeakerSeparation {
-    enum Failure: LocalizedError {
+    enum Failure: LoggableError {
         case modelsMissing
         case noAudio
         case badParameters

@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import MinutesAudio
 import MinutesCore
 import Observation
 
@@ -52,7 +53,8 @@ enum Prefs {
 }
 
 /// One meeting being recorded: two audio sources, two live transcribers, the notes being typed.
-/// Everything is saved as it goes, so a crash loses at most a couple of seconds.
+/// Everything is saved as it goes, the audio too, so a crash loses at most a couple of seconds
+/// (`AppModel.recoverInterrupted` finishes such a meeting the next time Minutes opens).
 @MainActor @Observable
 final class RecordingSession {
     enum Phase: Equatable {
@@ -64,11 +66,13 @@ final class RecordingSession {
 
     private(set) var meeting: Meeting
     private(set) var segments: [Segment] = []
+    /// Microphone lines left out because they repeated the speakers; kept so they can be put back.
+    @ObservationIgnored private var echoes: [Segment] = []
     private(set) var volatile: [Speaker: String] = [:]
     private(set) var levels: [Speaker: Float] = [:]
     private(set) var phase: Phase = .preparing("Starting…")
     private(set) var elapsed: TimeInterval = 0
-    private(set) var warnings: [String] = [] { didSet { if warnings != oldValue { saveWarnings(); logWarnings(since: oldValue) } } }
+    private(set) var warnings: [String] = [] { didSet { if warnings != oldValue { saveWarnings() } } }
     /// Sides no audio is coming from right now, though they should be recording.
     private(set) var stopped: Set<Speaker> = []
     /// What each side is picking up, for the menu bar. Changes far less often than `levels`.
@@ -87,6 +91,10 @@ final class RecordingSession {
     var notes: String = "" { didSet { scheduleSave(notes: true) } }
     /// The call this recording is of, when one was going on as it started.
     @ObservationIgnored var call: CallDetector.Call?
+
+    /// For the self-test: these files instead of the microphone and the Mac's audio.
+    @ObservationIgnored private let playing = SelfTest.playing
+    @ObservationIgnored private var players: [Speaker: FilePlayer] = [:]
 
     @ObservationIgnored private let store: MeetingStore
     @ObservationIgnored private var mic: MicCapture?
@@ -110,26 +118,38 @@ final class RecordingSession {
     @ObservationIgnored private var setups: [Speaker: Int] = [:]
     @ObservationIgnored private var pausedAt: Date?
     @ObservationIgnored private var pausedTotal: TimeInterval = 0
+    /// Tells other copies of Minutes that this meeting isn't one that was cut off.
+    @ObservationIgnored private var lock: FileLock?
+    /// Stopping, which everyone who asks for it waits for.
+    @ObservationIgnored private var stopping: Task<Void, Never>?
+    /// Things going wrong right now, by what they concern.
+    @ObservationIgnored private var ongoing: [String: Ongoing] = [:]
+    /// What goes in meeting.json at the end, until it's saved.
+    @ObservationIgnored private var ending: Ending?
+    @ObservationIgnored private var transcribers: [Speaker: LiveTranscriber] = [:]
+    @ObservationIgnored private var restarts: [Speaker: Task<Void, Never>] = [:]
+    @ObservationIgnored private var failures: [Speaker: [Date]] = [:]
+
+    /// A problem shown while it lasts, and what to say instead if it's still there when the recording stops.
+    private struct Ongoing { var now: String; var afterwards: String }
+    private struct Ending { var at: Date; var offsets: [String: TimeInterval]; var paused: TimeInterval }
 
     init(store: MeetingStore, meeting: Meeting) {
         self.store = store
         self.meeting = meeting
+        lock = store.recordingLock(for: meeting.id)
     }
 
     /// Changes meeting.json as it is on disk and keeps the session's copy in step. Only the fields named
     /// change, so a title the AI set over MCP during the recording isn't overwritten by an older copy.
     private func updateMeeting(_ change: (inout Meeting) -> Void) {
         do { meeting = try store.updateMeeting(id: meeting.id, change) }
-        catch { warnings.append("Saving failed: \(error.localizedDescription)") }
+        catch { savingFailed(error) }
     }
 
     /// Keeps the warnings with the meeting, so what went wrong can still be read afterwards.
     private func saveWarnings() {
         if let m = try? store.updateMeeting(id: meeting.id, { $0.warnings = warnings }) { meeting = m }
-    }
-
-    private func logWarnings(since old: [String]) {
-        for w in warnings where !old.contains(w) { Log.write(.recording, "WARNING \(w)") }
     }
 
     /// Picks up changes made elsewhere (the AI renamed the meeting, or it was filed in a folder).
@@ -160,8 +180,10 @@ final class RecordingSession {
     func start(prefs: RecordingPrefs) async throws {
         // Ask for access first: macOS waits for the user's answer, which mustn't count as meeting time.
         phase = .preparing("Checking access…")
-        _ = await AVAudioApplication.requestRecordPermission()
-        _ = await SystemAudioPermission.request()
+        if playing == nil {
+            _ = await AVAudioApplication.requestRecordPermission()
+            _ = await SystemAudioPermission.request()
+        }
         phase = .preparing("Loading the on-device speech model…")
         let locale = try await LiveTranscriber.prepare(locale: prefs.locale)
         // The meeting's clock starts now, just before audio does, so its length and timestamps leave out
@@ -175,27 +197,27 @@ final class RecordingSession {
         phase = .preparing("Starting audio…")
         activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
                                                          reason: "Recording a meeting")
-        for speaker in Speaker.allCases {
-            let transcriber = LiveTranscriber(speaker: speaker, locale: locale)
-            transcriber.onVolatile = { [weak self] text in
-                DispatchQueue.main.async { self?.volatile[speaker] = text }
-            }
-            transcriber.onFinal = { [weak self] segment in
-                DispatchQueue.main.async { self?.add(segment) }
-            }
-            transcriber.onError = { [weak self] error in
-                DispatchQueue.main.async { self?.warnings.append("Transcription (\(speaker.label)): \(error.localizedDescription)") }
-            }
-            try await transcriber.start()
-            let audioURL = prefs.keepAudio ? try? store.audioURL(for: meeting.id, speaker: speaker) : nil
-            let pipeline = SourcePipeline(speaker: speaker, meetingStart: meeting.startedAt, transcriber: transcriber, audioURL: audioURL)
-            pipeline.onLevel = { [weak self] level in
-                DispatchQueue.main.async { self?.heard(level, speaker) }
-            }
-            pipelines[speaker] = pipeline
-        }
-
         self.prefs = prefs
+        self.locale = locale
+        do {
+            for speaker in Speaker.allCases {
+                let transcriber = makeTranscriber(speaker, locale: locale)
+                transcribers[speaker] = transcriber
+                try await transcriber.start()
+                let audioURL = prefs.keepAudio ? try store.liveAudioURL(for: meeting.id, speaker: speaker) : nil
+                let pipeline = SourcePipeline(speaker: speaker, meetingStart: meeting.startedAt, transcriber: transcriber, audioURL: audioURL)
+                pipeline.onLevel = { [weak self] level in
+                    DispatchQueue.main.async { self?.heard(level, speaker) }
+                }
+                pipeline.onWriteProblem = { [weak self] error in
+                    DispatchQueue.main.async { self?.audioFile(speaker, problem: error) }
+                }
+                pipelines[speaker] = pipeline
+            }
+        } catch {
+            await abandon()
+            throw error
+        }
         await startCaptures(prefs)
 
         guard !activeSources.isEmpty else {
@@ -203,6 +225,7 @@ final class RecordingSession {
             throw RecordingError.noSources
         }
         phase = .recording
+        for (speaker, error) in failedEarly { transcriptionFailed(speaker, error) }
         updateSound()
         for speaker in Speaker.allCases { watches[speaker] = SideWatch(from: Date()) }
         if !warnings.isEmpty { onTrouble?(warnings[0]) }
@@ -212,6 +235,15 @@ final class RecordingSession {
     }
 
     private func startCaptures(_ prefs: RecordingPrefs) async {
+        if let playing {
+            for (speaker, url) in playing {
+                guard let pipeline = pipelines[speaker] else { continue }
+                players[speaker] = players[speaker] ?? FilePlayer(url)
+                players[speaker]?.start { pipeline.ingest($0) }
+                activeSources.insert(speaker)
+            }
+            return
+        }
         let mayHearMic = await AVAudioApplication.requestRecordPermission()
         let mayHearMac = await SystemAudioPermission.request()
         // Paused or stopped again while macOS was asked: leave everything off.
@@ -259,7 +291,7 @@ final class RecordingSession {
     /// Runs `start`, showing a warning while it fails and taking it away once it works.
     private func started(_ speaker: Speaker, what: String, _ start: () throws -> Void) {
         let old = troubles.removeValue(forKey: speaker)?.message
-        var message: String?
+        var message: String?, logged: String?
         do {
             try start()
             activeSources.insert(speaker)
@@ -267,12 +299,13 @@ final class RecordingSession {
             activeSources.remove(speaker)
             levels[speaker] = nil
             message = "\(what): \(error.localizedDescription)"
+            logged = "\(what): \(LogFile.describe(error))"
             troubles[speaker] = (message!, Date().addingTimeInterval(2))
         }
         logSetup(speaker, problem: message)
         guard old != message else { return }
         if let old { warnings.removeAll { $0 == old } }
-        if let message { warn(message) }
+        if let message { warn(message, logged: logged) }
     }
 
     private func logSetup(_ speaker: Speaker, because reason: String? = nil, problem: String? = nil) {
@@ -288,14 +321,131 @@ final class RecordingSession {
         }
     }
 
-    private func warn(_ message: String) {
-        if !warnings.contains(message) { warnings.append(message) }
+    /// `logged` replaces words the log shouldn't have, such as the names macOS puts in its messages.
+    private func warn(_ message: String, logged: String? = nil) {
+        guard !warnings.contains(message) else { return }
+        warnings.append(message)
+        Log.write(.recording, "WARNING \(logged ?? message)")
+    }
+
+    /// Shows a problem for as long as it lasts, also over whatever the user is doing. Nil when it's over.
+    private func setOngoing(_ key: String, _ problem: Ongoing?, logged: String? = nil) {
+        let old = ongoing[key]
+        guard old?.now != problem?.now else { return }
+        ongoing[key] = problem
+        if let old { warnings.removeAll { $0 == old.now } }
+        if let problem {
+            warn(problem.now, logged: logged)
+            onTrouble?(problem.now)
+        } else {
+            if old != nil { Log.write(.recording, "over: \(key)") }
+            calmDown()
+        }
+    }
+
+    /// Takes the trouble card away once nothing is wrong any more.
+    private func calmDown() {
+        if stopped.isEmpty, ongoing.isEmpty { onTrouble?(nil) }
+    }
+
+    // MARK: Transcription that fails
+
+    @ObservationIgnored private var locale = Locale(identifier: "en-US")
+
+    private func makeTranscriber(_ speaker: Speaker, locale: Locale) -> LiveTranscriber {
+        let transcriber = LiveTranscriber(speaker: speaker, locale: locale)
+        transcriber.onVolatile = { [weak self, weak transcriber] text in
+            DispatchQueue.main.async { if let self, self.transcribers[speaker] === transcriber { self.volatile[speaker] = text } }
+        }
+        transcriber.onFinal = { [weak self] segment in
+            DispatchQueue.main.async { self?.add(segment) }
+        }
+        transcriber.onSettled = { [weak self] time in
+            DispatchQueue.main.async { self?.pipelines[speaker]?.settled(until: time) }
+        }
+        transcriber.onError = { [weak self, weak transcriber] error in
+            DispatchQueue.main.async {
+                guard let self, let transcriber, self.transcribers[speaker] === transcriber else { return }
+                self.transcriptionFailed(speaker, error)
+            }
+        }
+        return transcriber
+    }
+
+    /// Sets up another transcriber, which gets the audio that wasn't text yet, so usually nothing is lost and
+    /// the user needn't hear about it. They do when it can't be done at once.
+    private func transcriptionFailed(_ speaker: Speaker, _ error: Error) {
+        Log.problem(.transcript, "transcribing the \(speaker == .me ? "microphone" : "Mac audio")", error)
+        volatile[speaker] = nil
+        if case .preparing = phase { failedEarly[speaker] = error }
+        guard phase == .recording, restarts[speaker] == nil else { return }
+        pipelines[speaker]?.disconnectTranscriber()
+        failures[speaker, default: []].removeAll { Date().timeIntervalSince($0) > 60 }
+        failures[speaker, default: []].append(Date())
+        restarts[speaker] = Task { [weak self] in
+            while !Task.isCancelled, let self, self.phase == .recording {
+                let count = self.failures[speaker]?.count ?? 1
+                if count > 1 {
+                    self.setOngoing("transcription-\(speaker.rawValue)", self.notTranscribed(speaker))
+                    try? await Task.sleep(for: .seconds(min(30, count * 2)))
+                    guard !Task.isCancelled, self.phase == .recording else { break }
+                }
+                let next = self.makeTranscriber(speaker, locale: self.locale)
+                do {
+                    try await next.start()
+                    guard !Task.isCancelled, self.phase == .recording else { await next.cancel(); break }
+                    self.restarts[speaker] = nil
+                    self.transcribers[speaker] = next
+                    self.pipelines[speaker]?.connect(next, replay: count <= 2)
+                    Log.write(.transcript, "transcribing the \(speaker == .me ? "microphone" : "Mac audio") again")
+                    self.setOngoing("transcription-\(speaker.rawValue)", nil)
+                    return
+                } catch {
+                    Log.problem(.transcript, "starting the transcription again", error)
+                    self.failures[speaker, default: []].append(Date())
+                }
+            }
+        }
+    }
+
+    /// Sides whose transcriber failed before the recording had started.
+    @ObservationIgnored private var failedEarly: [Speaker: Error] = [:]
+
+    private func notTranscribed(_ speaker: Speaker) -> Ongoing {
+        let kept = prefs?.keepAudio == true
+        return Ongoing(now: "\(Self.side(speaker)) isn't being transcribed right now. Minutes keeps trying." + (kept ? " The audio is still being saved." : ""),
+                       afterwards: "The end of the transcript is missing for \(Self.side(speaker, inSentence: true))." + (kept ? Self.fillIn : ""))
+    }
+
+    private static let fillIn = " Transcribe from Audio, in the meeting's ⋯ menu, makes it complete."
+
+    /// For the self-test: as if the speech model had given up on this side.
+    func breakTranscription(_ speaker: Speaker) {
+        transcriptionFailed(speaker, TranscriptionError.interrupted)
+    }
+
+    // MARK: Saving that fails
+
+    private func audioFile(_ speaker: Speaker, problem error: Error?) {
+        let key = "audio-\(speaker.rawValue)"
+        let side = Self.side(speaker, inSentence: true)
+        guard let error else { return setOngoing(key, nil) } // nothing was lost
+        setOngoing(key, Ongoing(now: "The audio from \(side) can't be saved right now: \(error.localizedDescription) Minutes keeps trying.",
+                                afterwards: "The end of the audio from \(side) couldn't be saved."),
+                   logged: "can't save the audio from \(side): \(LogFile.describe(error))")
+    }
+
+    private func savingFailed(_ error: Error) {
+        transcriptDirty = true // so that it's tried again, which also tells when saving works again
+        setOngoing("saving", Ongoing(now: "The transcript and notes can't be saved right now: \(error.localizedDescription) Minutes keeps trying.",
+                                     afterwards: "The transcript and notes couldn't be saved."),
+                   logged: "can't save the meeting: \(LogFile.describe(error))")
     }
 
     /// Follows the user to another microphone or output (headphones plugged in, a Bluetooth headset chosen):
     /// a side whose device changed or stopped is set up again on the current one.
     private func followDevices() {
-        guard phase == .recording, !isPaused, let prefs else { return }
+        guard phase == .recording, !isPaused, playing == nil, let prefs else { return }
         func due(_ speaker: Speaker) -> Bool { troubles[speaker].map { $0.retry <= Date() } ?? true }
         // Turning a headset's microphone on can itself stop the capture; if that repeats, leave it longer to settle.
         micRestarts.removeAll { Date().timeIntervalSince($0) > 20 }
@@ -333,23 +483,28 @@ final class RecordingSession {
     func pause() {
         guard phase == .recording, !isPaused else { return }
         Log.write(.recording, "paused")
+        let now = Date()
         isPaused = true
-        pausedAt = Date()
+        pausedAt = now
         mic?.stop()
         mic = nil
         system?.stop()
         system = nil
+        for player in players.values { player.stop() }
         closeStopMessages(until: Self.clock(Date()))
-        for pipeline in pipelines.values { pipeline.pause() }
+        for pipeline in pipelines.values { pipeline.pause(at: now) }
         levels = [:]
         soundStep = 0
     }
 
     func resume() async {
         guard phase == .recording, isPaused, let prefs else { return }
-        if let pausedAt { pausedTotal += Date().timeIntervalSince(pausedAt) }
+        let now = Date()
+        if let pausedAt { pausedTotal += now.timeIntervalSince(pausedAt) }
         pausedAt = nil
         isPaused = false
+        for pipeline in pipelines.values { pipeline.resume(at: now) }
+        updateMeeting { $0.pausedFor = pausedTotal } // in case the recording is cut off
         Log.write(.recording, "resumed")
         for speaker in Speaker.allCases { watches[speaker]?.reset(Date()) }
         await startCaptures(prefs)
@@ -359,8 +514,18 @@ final class RecordingSession {
         if isPaused { await resume() } else { pause() }
     }
 
+    /// Stops and saves. Can be asked for more than once (the button, the call ending, quitting): each returns
+    /// only when everything is done.
     func stop() async {
-        guard phase == .recording else { return }
+        if stopping == nil {
+            guard phase == .recording else { return }
+            stopping = Task { await finishUp() }
+        }
+        await stopping?.value
+    }
+
+    /// Saves first what's there already, since the last words can take a while and the Mac may not wait.
+    private func finishUp() async {
         if let pausedAt { pausedTotal += Date().timeIntervalSince(pausedAt) }
         pausedAt = nil
         isPaused = false
@@ -368,28 +533,92 @@ final class RecordingSession {
         timer?.invalidate()
         mic?.stop()
         system?.stop()
+        for player in players.values { player.stop() }
+        for restart in restarts.values { restart.cancel() }
         closeStopMessages(until: "the end")
-        for pipeline in pipelines.values { await pipeline.finish() }
+        for pipeline in pipelines.values { await pipeline.closeAudio() }
+        ending = Ending(at: Date(), offsets: offsets, paused: pausedTotal)
+        saveEverything()
+
+        // Then the last words of both sides, and the audio files, at the same time.
+        async let me = finishTranscript(.me)
+        async let them = finishTranscript(.them)
+        async let audio: Void = finishAudio()
+        _ = await (me, them, audio)
         volatile = [:]
-        pendingSave?.cancel()
-        saveNow(notes: true, transcript: true)
-        // Each side's audio file starts when its first sound arrived, after the speech model loaded;
-        // playback and speaker separation line the files up with the transcript by these.
-        var offsets: [String: TimeInterval] = [:]
-        if prefs?.keepAudio == true {
-            for (speaker, pipeline) in pipelines where pipeline.hasReceivedAudio {
-                offsets[speaker.rawValue] = pipeline.transcriber.timeOffset
-            }
-        }
-        updateMeeting {
-            $0.endedAt = Date()
-            $0.audioOffsets = offsets
-            $0.pausedFor = pausedTotal
-        }
+        closeOngoing()
+        saveEverything()
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
         logEnd()
+        lock = nil
+        store.removeRecordingLock(for: meeting.id)
         phase = .done
+    }
+
+    private func finishTranscript(_ speaker: Speaker) async {
+        guard let transcriber = transcribers[speaker] else { return }
+        let key = "transcription-\(speaker.rawValue)"
+        let running = restarts[speaker] == nil
+        let complete = await transcriber.finish()
+        if ongoing[key] == nil, !complete || !running {
+            warn(notTranscribed(speaker).afterwards)
+        }
+        if let lost = pipelines[speaker]?.untranscribed, lost > 1 {
+            warn("About \(Int(lost.rounded())) seconds of \(Self.side(speaker, inSentence: true)) weren't transcribed." + (prefs?.keepAudio == true ? Self.fillIn : ""))
+        }
+    }
+
+    /// Puts each side's audio in its final format. What can't be is left for the next time Minutes opens.
+    private func finishAudio() async {
+        for (speaker, stream) in store.liveAudioFiles(for: meeting.id) {
+            do { try await LiveAudio.finish(stream, as: store.audioURL(for: meeting.id, speaker: speaker)) }
+            catch {
+                warn("The audio from \(Self.side(speaker, inSentence: true)) is saved but can't be played yet. Minutes tries again the next time it opens.",
+                     logged: "finishing an audio file: \(LogFile.describe(error))")
+            }
+        }
+    }
+
+    /// Each side's audio file starts when its first sound arrived, after the speech model loaded; playback
+    /// and speaker separation line the files up with the transcript by these.
+    private var offsets: [String: TimeInterval] {
+        guard prefs?.keepAudio == true else { return [:] }
+        var found: [String: TimeInterval] = [:]
+        for (speaker, pipeline) in pipelines { found[speaker.rawValue] = pipeline.offset }
+        return found
+    }
+
+    /// Whether anything still has to be written to disk after the recording stopped.
+    private(set) var isUnsaved = false
+
+    /// Writes the notes, the transcript and, once stopped, how the recording ended.
+    func saveEverything() {
+        pendingSave?.cancel()
+        pendingSave = nil
+        saveNow(notes: true, transcript: true)
+        if let ending, !notesDirty, !transcriptDirty {
+            do {
+                meeting = try store.updateMeeting(id: meeting.id) {
+                    $0.endedAt = ending.at
+                    $0.audioOffsets = ending.offsets
+                    $0.pausedFor = ending.paused
+                    $0.warnings = warnings
+                }
+                isUnsaved = false
+                return
+            } catch { savingFailed(error) }
+        }
+        isUnsaved = ending != nil
+    }
+
+    /// The recording is over: what's still wrong is told as what came of it.
+    private func closeOngoing() {
+        for (key, problem) in ongoing where key != "saving" {
+            if let i = warnings.firstIndex(of: problem.now) { warnings[i] = problem.afterwards }
+            ongoing[key] = nil
+        }
+        calmDown()
     }
 
     private func logEnd() {
@@ -403,7 +632,9 @@ final class RecordingSession {
     private func abandon() async {
         mic?.stop()
         system?.stop()
-        for pipeline in pipelines.values { await pipeline.transcriber.cancel() }
+        for pipeline in pipelines.values { await pipeline.closeAudio() }
+        for transcriber in transcribers.values { _ = await withDeadline(.seconds(3)) { await transcriber.cancel() } }
+        lock = nil
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
     }
@@ -414,6 +645,12 @@ final class RecordingSession {
         elapsed = Date().timeIntervalSince(meeting.startedAt) - pausedTotal - pausedNow
         checkSound()
         updateSound()
+        // Known from the first sound on, and needed if the recording is cut off.
+        if meeting.audioOffsets.count < Speaker.allCases.count {
+            let known = offsets
+            if known.count > meeting.audioOffsets.count { updateMeeting { $0.audioOffsets = known } }
+        }
+        if notesDirty || transcriptDirty { scheduleSave() } // the last attempt failed
     }
 
     private func heard(_ level: Float, _ speaker: Speaker) {
@@ -460,7 +697,7 @@ final class RecordingSession {
             case .recovered(let from, let to):
                 stopped.remove(speaker)
                 warn("\(side) wasn't recorded from \(Self.clock(from)) to \(Self.clock(to)).")
-                if stopped.isEmpty { onTrouble?(nil) }
+                calmDown()
             }
         }
     }
@@ -472,12 +709,15 @@ final class RecordingSession {
             let missed = pipelines[speaker]?.lastAudio.map { "from \(Self.clock($0)) to \(end)" } ?? (end == "the end" ? "at all" : "until \(end)")
             warnings[i] = "\(Self.side(speaker)) wasn't recorded \(missed)."
         }
-        if !stopped.isEmpty { onTrouble?(nil) }
         stopMessages = [:]
+        guard !stopped.isEmpty else { return }
         stopped = []
+        calmDown()
     }
 
-    private static func side(_ speaker: Speaker) -> String { speaker == .me ? "Your microphone" : "Your Mac's audio" }
+    private static func side(_ speaker: Speaker, inSentence: Bool = false) -> String {
+        (inSentence ? "your " : "Your ") + (speaker == .me ? "microphone" : "Mac's audio")
+    }
     private static func clock(_ date: Date) -> String { date.formatted(date: .omitted, time: .standard) }
 
     private func add(_ segment: Segment) {
@@ -485,7 +725,9 @@ final class RecordingSession {
         if let vocabulary = prefs?.vocabulary.adding(meeting.attendees), !vocabulary.isEmpty {
             segment.text = vocabulary.correct(segment.text, isWord: SpellCheck.isWord)
         }
-        if TranscriptMerge.insert(segment, into: &segments) { scheduleSave(transcript: true) }
+        guard phase != .done else { return } // too late: the user may be editing the transcript by now
+        TranscriptMerge.insert(segment, into: &segments, echoes: &echoes)
+        scheduleSave(transcript: true)
     }
 
     private func scheduleSave(notes: Bool = false, transcript: Bool = false) {
@@ -501,18 +743,24 @@ final class RecordingSession {
     }
 
     private func saveNow(notes: Bool, transcript: Bool) {
+        notesDirty = notesDirty || notes
+        transcriptDirty = transcriptDirty || transcript
         do {
-            if notes { try store.saveNotes(self.notes, id: meeting.id) }
-            if transcript { try store.saveTranscript(segments, id: meeting.id) }
-            notesDirty = false
-            transcriptDirty = false
-        } catch {
-            warnings.append("Saving failed: \(error.localizedDescription)")
-        }
+            if notes {
+                try store.saveNotes(self.notes, id: meeting.id)
+                notesDirty = false
+            }
+            if transcript {
+                try store.saveTranscript(segments, id: meeting.id)
+                try store.saveEchoes(echoes, id: meeting.id)
+                transcriptDirty = false
+            }
+            setOngoing("saving", nil)
+        } catch { savingFailed(error) }
     }
 }
 
-enum RecordingError: LocalizedError {
+enum RecordingError: LoggableError {
     case noSources
 
     var errorDescription: String? {

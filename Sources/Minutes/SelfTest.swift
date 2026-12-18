@@ -1,10 +1,19 @@
-import Foundation
+import AVFoundation
 import MinutesCore
 
 /// Headless recording for testing: `Minutes --selftest-record 15`. Add `--restart` to set both sides up
-/// again a third and two thirds of the way through, as switching to headphones and back does.
+/// again a third and two thirds of the way through, as switching to headphones and back does, or
+/// `--break-transcription` to have both transcribers fail halfway. `--play <folder>` uses the `me.wav` and
+/// `them.wav` in that folder instead of the microphone and the Mac's audio, so nothing around is recorded.
 /// Set MINUTES_DATA_DIR to keep test meetings out of the real library.
 enum SelfTest {
+    /// What `--play` gives; also works for a recording started in the window.
+    static var playing: [Speaker: URL]? {
+        guard let i = CommandLine.arguments.firstIndex(of: "--play"), CommandLine.arguments.indices.contains(i + 1) else { return nil }
+        let folder = URL(fileURLWithPath: CommandLine.arguments[i + 1])
+        return [.me: folder.appendingPathComponent("me.wav"), .them: folder.appendingPathComponent("them.wav")]
+    }
+
     /// `Minutes --selftest-chapters <meeting id>`: makes that meeting's chapters, prints them, saves nothing.
     static func chapters(id: String) -> Never {
         setvbuf(stdout, nil, _IOLBF, 0)
@@ -65,6 +74,11 @@ enum SelfTest {
                         print("Restarted: \(session.activeSources.map(\.label).sorted().joined(separator: ", "))")
                     }
                     try await Task.sleep(for: .seconds(seconds / 3))
+                } else if CommandLine.arguments.contains("--break-transcription") {
+                    try await Task.sleep(for: .seconds(seconds / 2))
+                    for speaker in Speaker.allCases { session.breakTranscription(speaker) }
+                    print("Broke transcription with \(session.segments.count) segments")
+                    try await Task.sleep(for: .seconds(seconds / 2))
                 } else {
                     try await Task.sleep(for: .seconds(seconds))
                 }
@@ -80,6 +94,38 @@ enum SelfTest {
                 exit(1)
             }
         }
-        dispatchMain()
+        RunLoop.main.run() // not dispatchMain(), which would leave the recording without its timer
+        exit(0)
+    }
+}
+
+/// Plays a file into a recording as if it came in live, then silence. Stopping and starting goes on where it was.
+final class FilePlayer {
+    private let file: AVAudioFile?
+    private var timer: DispatchSourceTimer?
+
+    init(_ url: URL) { file = try? AVAudioFile(forReading: url) }
+
+    func start(_ onBuffer: @escaping (AVAudioPCMBuffer) -> Void) {
+        guard let file else { return }
+        let length = AVAudioFrameCount(file.processingFormat.sampleRate / 10)
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+        timer.schedule(deadline: .now(), repeating: 0.1)
+        timer.setEventHandler {
+            guard let b = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: length) else { return }
+            if file.framePosition < file.length { try? file.read(into: b, frameCount: length) }
+            if b.frameLength == 0 {
+                b.frameLength = length
+                b.floatChannelData?[0].update(repeating: 0, count: Int(length))
+            }
+            onBuffer(b)
+        }
+        self.timer = timer
+        timer.resume()
+    }
+
+    func stop() {
+        timer?.cancel()
+        timer = nil
     }
 }

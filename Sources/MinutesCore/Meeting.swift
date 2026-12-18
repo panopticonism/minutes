@@ -7,6 +7,17 @@ public enum Speaker: String, Codable, Sendable, CaseIterable, Hashable {
     public var label: String { self == .me ? "Me" : "Them" }
 }
 
+/// A word as the speech model heard it, with when it was said (seconds from the start of the meeting).
+public struct TimedWord: Hashable, Sendable {
+    public var text: String
+    public var start: TimeInterval
+
+    public init(_ text: String, at start: TimeInterval) {
+        self.text = text
+        self.start = start
+    }
+}
+
 /// One finalized stretch of speech. Times are seconds from the start of the meeting.
 public struct Segment: Codable, Hashable, Sendable, Identifiable {
     public var id: UUID
@@ -17,8 +28,14 @@ public struct Segment: Codable, Hashable, Sendable, Identifiable {
     /// Which voice on that side, when there's more than one: "them-2", "them-3"… (from telling voices
     /// apart, or set by hand). Nil means the side's main voice.
     public var voice: String?
+    /// When each word was said, while the transcript is being made (see `EchoFilter`). Not saved.
+    public var words: [TimedWord] = []
 
-    public init(id: UUID = UUID(), speaker: Speaker, start: TimeInterval, end: TimeInterval, text: String, voice: String? = nil) {
+    enum CodingKeys: String, CodingKey { case id, speaker, start, end, text, voice }
+
+    public init(id: UUID = UUID(), speaker: Speaker, start: TimeInterval, end: TimeInterval, text: String, voice: String? = nil,
+                words: [TimedWord] = []) {
+        self.words = words
         self.id = id
         self.speaker = speaker
         self.start = start
@@ -190,7 +207,7 @@ public struct SharedSettings: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        claudeAccess = try c.decodeIfPresent(Bool.self, forKey: .claudeAccess) ?? true
+        claudeAccess = try c.decodeIfPresent(Bool.self, forKey: .claudeAccess) ?? false // Minutes always writes it
     }
 }
 

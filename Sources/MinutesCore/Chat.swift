@@ -13,8 +13,18 @@ public struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     /// Which engine answered (a display name like "Claude Code"), so old answers stay attributed.
     public var engine: String?
     public var createdAt: Date
+    /// Ids of the meetings this answer draws on, directly or through earlier answers. Nil when not known.
+    public var sources: [String]?
+    /// Answered by a model on this Mac, so it isn't passed on to one elsewhere.
+    public var stayedOnMac: Bool?
 
-    public init(role: Role, text: String, steps: [String] = [], error: String? = nil, engine: String? = nil, createdAt: Date = Date()) {
+    /// Answers from before this was noted down still name their engine.
+    var isLocal: Bool { stayedOnMac ?? (engine?.hasPrefix("Local model") ?? false) }
+
+    public init(role: Role, text: String, steps: [String] = [], error: String? = nil, engine: String? = nil, createdAt: Date = Date(),
+                sources: [String]? = nil, stayedOnMac: Bool? = nil) {
+        self.sources = sources
+        self.stayedOnMac = stayedOnMac
         self.id = UUID().uuidString.lowercased()
         self.role = role
         self.text = text
@@ -108,6 +118,71 @@ public struct ChatStore: Sendable {
         guard Self.validID(id) else { return }
         let url = dir.appendingPathComponent("\(id).json")
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    }
+}
+
+/// Which earlier turns of a chat may go along with a new question. Answers hold meeting text, so one is left
+/// out, with its question, once a meeting it draws on is hidden or deleted, and one from a model on this Mac
+/// isn't sent to a model elsewhere.
+public struct ChatHistory: Sendable {
+    public private(set) var messages: [ChatMessage] = []
+    /// The meetings the kept answers draw on; nil when that isn't known for all of them.
+    public private(set) var sources: Set<String>? = []
+    public private(set) var leftOutHidden = false
+    public private(set) var leftOutLocal = false
+
+    public init(_ all: [ChatMessage], toThisMac: Bool, store: MeetingStore) {
+        let folders = store.folders()
+        func mayShare(_ id: String) -> Bool { store.meeting(id: id).map { !store.isHiddenFromClaude($0, folders: folders) } ?? false }
+        let hidden = store.meetings().filter { store.isHiddenFromClaude($0, folders: folders) }
+        var questions: [ChatMessage] = []
+        for m in all {
+            guard m.role == .assistant else {
+                questions.append(m)
+                continue
+            }
+            defer { questions = [] }
+            if m.isLocal, !toThisMac {
+                leftOutLocal = true
+                continue
+            }
+            // Not known what it draws on: it could be any meeting there was at the time.
+            let shareable = m.sources.map { $0.allSatisfy(mayShare) } ?? !hidden.contains { $0.startedAt < m.createdAt }
+            guard shareable else {
+                leftOutHidden = true
+                continue
+            }
+            messages += questions + [m]
+            // An answer that failed isn't passed on, so it doesn't matter what it read.
+            guard m.error == nil, !m.text.isEmpty else { continue }
+            sources = m.sources.flatMap { own in sources?.union(own) }
+        }
+        messages += questions
+    }
+
+    /// What the chat shows when something was left out.
+    public var note: String? {
+        switch (leftOutHidden, leftOutLocal) {
+        case (true, true): "Left out earlier answers: some were about meetings now hidden from AI, some from your local model"
+        case (true, false): "Left out earlier answers that may be about meetings now hidden from AI"
+        case (false, true): "Left out earlier answers from your local model"
+        case (false, false): nil
+        }
+    }
+}
+
+extension ChatContext {
+    /// Why this chat can't be continued: what it's about is hidden from AI now, or gone. Nil when it can.
+    public func unavailable(in store: MeetingStore) -> String? {
+        switch kind {
+        case .meeting:
+            guard let m = store.meeting(id: ref) else { return "The meeting this chat is about isn't in Minutes any more. Start a new chat to ask about others." }
+            return store.isHiddenFromClaude(m, folders: store.folders())
+                ? "The meeting this chat is about is hidden from AI now. Start a new chat to ask about others." : nil
+        case .folder:
+            guard let f = store.meetingFolder(named: ref) else { return "The folder this chat is about isn't there any more, or has a new name. Start a new chat to ask about others." }
+            return f.hiddenFromClaude ? "The folder this chat is about is hidden from AI now. Start a new chat to ask about others." : nil
+        }
     }
 }
 

@@ -12,3 +12,14 @@ build/
 
 # Speaker models, fetched by scripts/fetch-models.sh and bundled into the app
 Models/
+
+# Never committed by accident: keys, recordings, transcripts, logs and downloads
+.env*
+*.p8
+*.p12
+*.m4a
+*.aac
+*.log
+*.zip
+transcript.json
+meeting.json

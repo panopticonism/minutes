@@ -79,22 +79,42 @@ enum ChatEngines {
         Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/minutes-mcp")
     }
 
-    /// A folder of our own for agents to run in (owner-only), so no project's instructions or files are in reach.
-    static func workDir(_ store: MeetingStore) throws -> URL {
-        let dir = store.root.appendingPathComponent("Agent", isDirectory: true)
+    /// A folder of our own for agents to run in (owner-only), so no project's instructions or files are in
+    /// reach. Away from the meetings, so an agent that looks around where it runs doesn't find them.
+    static func workDir() throws -> URL {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "local.minutes.app", isDirectory: true)
+            .appendingPathComponent("Agent", isDirectory: true)
         if !FileManager.default.fileExists(atPath: dir.path) {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
         return dir
     }
 
-    /// Environment for agent processes: a usable PATH (apps start with a bare one) and the data folder.
-    static func environment(_ store: MeetingStore) -> [String: String] {
+    /// Until 0.6.0 agents ran inside the data folder; removes what's left of that.
+    static func removeOldWorkDir(_ store: MeetingStore) {
+        let old = store.root.appendingPathComponent("Agent", isDirectory: true)
+        try? FileManager.default.removeItem(at: old.appendingPathComponent("opencode.json"))
+        rmdir(old.path) // only if nothing else is in it
+    }
+
+    /// A file for the MCP server to note the meetings it hands out during one question.
+    static func readLog() throws -> ReadLog {
+        ReadLog(url: try workDir().appendingPathComponent("read-\(UUID().uuidString).txt"))
+    }
+
+    /// What the Minutes MCP server of an agent gets: where the meetings are, and where to note what it read.
+    static func serverEnvironment(_ store: MeetingStore, _ log: ReadLog) -> [String: String] {
+        ["MINUTES_DATA_DIR": store.root.path, ReadLog.variable: log.url.path]
+    }
+
+    /// Environment for agent processes: a usable PATH (apps start with a bare one). Not where the meetings
+    /// are: only the MCP server needs that.
+    static func environment() -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let extra = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.npm-global/bin", "\(home)/.bun/bin", "\(home)/.volta/bin"]
         env["PATH"] = (extra + [(env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")]).joined(separator: ":")
-        env["MINUTES_DATA_DIR"] = store.root.path
         env["MINUTES_MCP"] = mcpServerURL.path
         return env
     }
@@ -215,9 +235,11 @@ struct ClaudeCodeEngine: ChatEngine {
         AsyncThrowingStream { cont in
             let task = Task {
                 do {
+                    let log = try ChatEngines.readLog()
+                    defer { _ = log.take() }
                     let config: [String: Any] = ["mcpServers": ["minutes": [
                         "command": ChatEngines.mcpServerURL.path,
-                        "env": ["MINUTES_DATA_DIR": store.root.path],
+                        "env": ChatEngines.serverEnvironment(store, log),
                     ]]]
                     let configJSON = String(decoding: try JSONSerialization.data(withJSONObject: config), as: UTF8.self)
                     // The prompt (question and earlier answers) goes in on stdin, not the command line, where
@@ -232,7 +254,7 @@ struct ClaudeCodeEngine: ChatEngine {
                                 "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
                     if !model.isEmpty { args += ["--model", model] }
                     var finished = false
-                    try await ProcessLines.run(exe, args, cwd: try ChatEngines.workDir(store), env: ChatEngines.environment(store),
+                    try await ProcessLines.run(exe, args, cwd: try ChatEngines.workDir(), env: ChatEngines.environment(),
                                                stdin: prompt) { line in
                         switch ClaudeCodeOutput.parse(line) {
                         case .events(let events): events.forEach { cont.yield($0) }
@@ -242,6 +264,7 @@ struct ClaudeCodeEngine: ChatEngine {
                         }
                     }
                     if !finished { throw AgentError("Claude Code stopped without an answer.") }
+                    if let ids = log.take() { cont.yield(.read(ids)) }
                     cont.finish()
                 } catch {
                     cont.finish(throwing: error)
@@ -270,16 +293,16 @@ struct OpencodeEngine: ChatEngine {
     }
 
     /// A config of our own (passed with OPENCODE_CONFIG): the Minutes server, and no shell, edits or web.
-    private func writeConfig() throws -> URL {
+    private func writeConfig(_ log: ReadLog) throws -> URL {
         let config: [String: Any] = [
             "mcp": ["servers": ["minutes": [
                 "type": "local",
                 "command": [ChatEngines.mcpServerURL.path],
-                "environment": ["MINUTES_DATA_DIR": store.root.path],
+                "environment": ChatEngines.serverEnvironment(store, log),
             ]]],
             "permission": ["bash": "deny", "edit": "deny", "webfetch": "deny", "websearch": "deny", "external_directory": "deny"],
         ]
-        let url = try ChatEngines.workDir(store).appendingPathComponent("opencode.json")
+        let url = try ChatEngines.workDir().appendingPathComponent("opencode.json")
         try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys]).write(to: url, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         return url
@@ -289,19 +312,22 @@ struct OpencodeEngine: ChatEngine {
         AsyncThrowingStream { cont in
             let task = Task {
                 do {
-                    var env = ChatEngines.environment(store)
-                    env["OPENCODE_CONFIG"] = try writeConfig().path
+                    let log = try ChatEngines.readLog()
+                    defer { _ = log.take() }
+                    var env = ChatEngines.environment()
+                    env["OPENCODE_CONFIG"] = try writeConfig(log).path
                     var args = ["run", "--standalone", "--format", "json", "--auto"]
                     if !model.isEmpty { args += ["--model", model] }
                     args.append(ChatPrompt.system + "\n\n" + prompt)
                     var answer = ""
-                    try await ProcessLines.run(exe, args, cwd: try ChatEngines.workDir(store), env: env) { line in
+                    try await ProcessLines.run(exe, args, cwd: try ChatEngines.workDir(), env: env) { line in
                         for event in try OpencodeOutput.parse(line) {
                             if case .answer(let t) = event { answer = t }
                             cont.yield(event)
                         }
                     }
                     if answer.isEmpty { throw AgentError("opencode stopped without an answer.") }
+                    if let ids = log.take() { cont.yield(.read(ids)) }
                     cont.finish()
                 } catch {
                     cont.finish(throwing: error)
@@ -343,7 +369,7 @@ struct CustomCommandEngine: ChatEngine {
             let task = Task {
                 do {
                     var answer = ""
-                    try await ProcessLines.run(exe, args, cwd: try ChatEngines.workDir(store), env: ChatEngines.environment(store),
+                    try await ProcessLines.run(exe, args, cwd: try ChatEngines.workDir(), env: ChatEngines.environment(),
                                                stdin: promptOnStdin ? full : nil) { line in
                         answer += (answer.isEmpty ? "" : "\n") + line
                         cont.yield(.answer(answer))
@@ -416,6 +442,8 @@ struct LocalServerEngine: ChatEngine {
             let task = Task {
                 do {
                     let server = MCPServer(store: store)
+                    var read: [String] = []
+                    server.onRead = { read += $0 }
                     var messages: [[String: Any]] = [["role": "system", "content": ChatPrompt.system],
                                                      ["role": "user", "content": prompt]]
                     for _ in 0..<10 {
@@ -442,6 +470,7 @@ struct LocalServerEngine: ChatEngine {
                             let text = (message["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                             if text.isEmpty { throw AgentError("The model answered with nothing.") }
                             cont.yield(.answer(text))
+                            cont.yield(.read(read))
                             cont.finish()
                             return
                         }

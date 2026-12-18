@@ -107,10 +107,9 @@ struct AISettings: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        @Bindable var model = model
         Form {
             Section {
-                Toggle("Allow AI to read meetings", isOn: $model.claudeAccess)
+                Toggle("Allow AI to read meetings", isOn: Binding(get: { model.claudeAccess }, set: { model.setClaudeAccess($0) }))
                 Text(model.claudeAccess
                      ? "Ask and any app you connect can list, search and read meetings you haven't hidden, and save a summary or title when you ask. They can't change transcripts or notes, move anything, or delete anything."
                      : "No AI can see any meetings: Ask and every connected app are refused.")

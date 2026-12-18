@@ -1,4 +1,5 @@
 import AVFoundation
+import MinutesCore
 import CoreAudio
 import os
 
@@ -74,7 +75,7 @@ final class MicCapture {
     }
 }
 
-enum CaptureError: LocalizedError {
+enum CaptureError: LoggableError {
     case noMicrophone
     case noOutput
     case coreAudio(String, OSStatus)

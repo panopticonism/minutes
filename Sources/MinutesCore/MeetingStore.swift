@@ -5,12 +5,16 @@ import Foundation
 ///     ~/Library/Application Support/Minutes/
 ///       settings.json
 ///       folders.json       [MeetingFolder]; meetings point at one by `folderID`
+///       folders-backup.json  the same list, used when the first can't be read
 ///       Meetings/2026-12-11-143005/
 ///         meeting.json     metadata
 ///         transcript.json  [Segment]
 ///         notes.md         the user's own notes
 ///         summary.md       written by an AI through MCP (optional)
 ///         me.m4a, them.m4a only if "Keep audio" is on
+///         me.aac, them.aac  while recording: readable even if Minutes is cut off (see `LiveAudio`)
+///         echoes.json      microphone lines left out because they repeated the speakers (optional)
+///         recording.lock   held by the copy of Minutes that's recording it
 ///         them-original.m4a  as first saved, if its speed had to be repaired
 ///
 /// Folders are created owner-only (0700).
@@ -55,6 +59,20 @@ public final class MeetingStore: @unchecked Sendable {
         var files: [Speaker: URL] = [:]
         for s in Speaker.allCases {
             if let url = try? audioURL(for: id, speaker: s), fm.fileExists(atPath: url.path) { files[s] = url }
+        }
+        return files
+    }
+
+    /// Where a side's audio is written while recording, in a format that can be read back however it ends.
+    public func liveAudioURL(for id: String, speaker: Speaker) throws -> URL {
+        try folder(for: id).appendingPathComponent("\(speaker.rawValue).aac")
+    }
+
+    /// Audio still in its recording format: being recorded, or left when Minutes was cut off.
+    public func liveAudioFiles(for id: String) -> [Speaker: URL] {
+        var files: [Speaker: URL] = [:]
+        for s in Speaker.allCases {
+            if let url = try? liveAudioURL(for: id, speaker: s), fm.fileExists(atPath: url.path) { files[s] = url }
         }
         return files
     }
@@ -126,6 +144,9 @@ public final class MeetingStore: @unchecked Sendable {
     @discardableResult
     public func updateMeeting(id: String, _ change: (inout Meeting) -> Void) throws -> Meeting {
         _ = try folder(for: id) // an invalid id says so, rather than "not found"
+        // The app and the MCP server both change meetings: one at a time, or the later save undoes the other's.
+        let lock = FileLock(root.appendingPathComponent("changes.lock"), wait: true)
+        defer { withExtendedLifetime(lock) {} }
         guard var m = meeting(id: id) else { throw StoreError.notFound(id) }
         change(&m)
         try save(m)
@@ -173,9 +194,18 @@ public final class MeetingStore: @unchecked Sendable {
 
     public var settingsURL: URL { root.appendingPathComponent("settings.json") }
 
+    /// With no settings file yet, the defaults. A file that's there but can't be read may have said that AI
+    /// access is off, so then it is.
     public func loadSettings() -> SharedSettings {
-        guard let data = try? Data(contentsOf: settingsURL) else { return SharedSettings() }
-        return (try? Self.decoder.decode(SharedSettings.self, from: data)) ?? SharedSettings()
+        do { return try Self.decoder.decode(SharedSettings.self, from: Data(contentsOf: settingsURL)) }
+        catch CocoaError.fileReadNoSuchFile { return SharedSettings() }
+        catch { return SharedSettings(claudeAccess: false) }
+    }
+
+    /// False when there's a settings file that can't be read.
+    public var settingsAreReadable: Bool {
+        guard fm.fileExists(atPath: settingsURL.path) else { return true }
+        return (try? Self.decoder.decode(SharedSettings.self, from: Data(contentsOf: settingsURL))) != nil
     }
 
     public func saveSettings(_ settings: SharedSettings) throws {
@@ -190,16 +220,39 @@ public final class MeetingStore: @unchecked Sendable {
     /// Names that would be confusing next to the app's own rows (and to the AI, which addresses folders by name).
     public static let reservedFolderNames = ["unfiled", "all meetings", "all"]
 
-    /// All folders, sorted by name the way Finder sorts.
-    public func folders() -> [MeetingFolder] {
-        guard let data = try? Data(contentsOf: foldersURL),
-              let list = try? Self.decoder.decode([MeetingFolder].self, from: data) else { return [] }
-        return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    var foldersBackupURL: URL { root.appendingPathComponent("folders-backup.json") }
+
+    /// All folders, sorted by name the way Finder sorts. None when the list can't be read; every meeting that
+    /// was in one is then hidden from AI (see `isHiddenFromClaude`).
+    public func folders() -> [MeetingFolder] { (try? readFolders()) ?? [] }
+
+    /// Throws when there is a list of folders but it can't be read, so it's never replaced by a shorter one.
+    func readFolders() throws -> [MeetingFolder] {
+        for url in [foldersURL, foldersBackupURL] {
+            if let data = try? Data(contentsOf: url), let list = try? Self.decoder.decode([MeetingFolder].self, from: data) {
+                return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            }
+        }
+        guard !fm.fileExists(atPath: foldersURL.path), !fm.fileExists(atPath: foldersBackupURL.path) else {
+            throw StoreError.foldersUnreadable
+        }
+        return []
     }
+
+    public var foldersAreReadable: Bool { (try? readFolders()) != nil }
 
     public func saveFolders(_ folders: [MeetingFolder]) throws {
         try ensureDirectories()
-        try write(Self.encoder.encode(folders), to: foldersURL)
+        let data = try Self.encoder.encode(folders)
+        try write(data, to: foldersURL)
+        try write(data, to: foldersBackupURL)
+    }
+
+    /// Makes the second copy for a list saved before there was one.
+    public func backUpFolders() {
+        guard !fm.fileExists(atPath: foldersBackupURL.path), let data = try? Data(contentsOf: foldersURL),
+              (try? Self.decoder.decode([MeetingFolder].self, from: data)) != nil else { return }
+        try? write(data, to: foldersBackupURL)
     }
 
     public func meetingFolder(id: String) -> MeetingFolder? { folders().first { $0.id == id } }
@@ -221,15 +274,16 @@ public final class MeetingStore: @unchecked Sendable {
 
     @discardableResult
     public func createFolder(named name: String) throws -> MeetingFolder {
+        let list = try readFolders()
         let folder = MeetingFolder(name: try validatedFolderName(name))
-        try saveFolders(folders() + [folder])
+        try saveFolders(list + [folder])
         return folder
     }
 
     public func updateFolder(_ folder: MeetingFolder) throws {
         var f = folder
+        var list = try readFolders()
         f.name = try validatedFolderName(folder.name, excluding: folder.id)
-        var list = folders()
         guard let i = list.firstIndex(where: { $0.id == f.id }) else { throw FolderError.notFound }
         list[i] = f
         try saveFolders(list)
@@ -238,13 +292,15 @@ public final class MeetingStore: @unchecked Sendable {
     /// Removes the folder; its meetings become unfiled, never deleted. Meetings of a folder that was hidden from
     /// the AI stay hidden individually, so deleting a folder never exposes anything.
     public func deleteFolder(id: String) throws {
-        guard let folder = meetingFolder(id: id) else { throw FolderError.notFound }
-        for var m in meetings() where m.folderID == id {
-            m.folderID = nil
-            if folder.hiddenFromClaude { m.hiddenFromClaude = true }
-            try save(m)
+        let list = try readFolders()
+        guard let folder = list.first(where: { $0.id == id }) else { throw FolderError.notFound }
+        for m in meetings() where m.folderID == id {
+            try updateMeeting(id: m.id) {
+                $0.folderID = nil
+                if folder.hiddenFromClaude { $0.hiddenFromClaude = true }
+            }
         }
-        try saveFolders(folders().filter { $0.id != id })
+        try saveFolders(list.filter { $0.id != id })
     }
 
     public func move(meetingID: String, toFolder folderID: String?) throws {
@@ -252,9 +308,23 @@ public final class MeetingStore: @unchecked Sendable {
         try updateMeeting(id: meetingID) { $0.folderID = folderID }
     }
 
-    /// True when the AI must not see the meeting: hidden itself, or filed in a hidden folder.
+    /// True when the AI must not see the meeting: hidden itself, or filed in a hidden folder. A folder that
+    /// isn't in the list may have been a hidden one, so it counts as hidden.
     public func isHiddenFromClaude(_ m: Meeting, folders: [MeetingFolder]) -> Bool {
-        m.hiddenFromClaude || (m.folderID.flatMap { id in folders.first { $0.id == id } }?.hiddenFromClaude ?? false)
+        guard !m.hiddenFromClaude else { return true }
+        guard let id = m.folderID else { return false }
+        return folders.first { $0.id == id }?.hiddenFromClaude ?? true
+    }
+
+    /// Hides a meeting from AI or shows it again. Showing one whose folder is gone makes it unfiled, since
+    /// the missing folder would keep it hidden.
+    @discardableResult
+    public func setHidden(_ hidden: Bool, id: String) throws -> Meeting {
+        let folders = hidden ? [] : try readFolders()
+        return try updateMeeting(id: id) { m in
+            m.hiddenFromClaude = hidden
+            if !hidden, let f = m.folderID, !folders.contains(where: { $0.id == f }) { m.folderID = nil }
+        }
     }
 
     /// The folder a meeting is effectively in (nil for unfiled, including a dangling folder id).
@@ -362,11 +432,15 @@ public enum FolderError: LocalizedError, Equatable {
 public enum StoreError: LocalizedError, Equatable {
     case invalidID(String)
     case notFound(String)
+    case foldersUnreadable
+    case voicesUnreadable
 
     public var errorDescription: String? {
         switch self {
         case .invalidID(let id): "“\(id)” is not a valid meeting id."
         case .notFound(let id): "The meeting “\(id)” no longer exists."
+        case .foldersUnreadable: "The list of folders can't be read, so Minutes left it alone. Meetings in folders are hidden from AI until it's back. To start a new list, move folders.json and folders-backup.json out of Minutes' data folder."
+        case .voicesUnreadable: "The list of known voices can't be read, so Minutes left it alone. To start a new one, move voices.json out of Minutes' data folder."
         }
     }
 }

@@ -43,9 +43,13 @@ import Testing
     }
 
     @Test func errorsLeaveOutNames() {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let e = NSError(domain: "Disk", code: 7, userInfo: [NSLocalizedDescriptionKey: "Can't write \(home)/x.json"])
-        #expect(LogFile.describe(e) == "Disk 7: Can't write ~/x.json")
+        // macOS's own words name the disk: 'the volume "Dana's Disk" is out of space'.
+        let full = NSError(domain: NSPOSIXErrorDomain, code: 28)
+        let e = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError,
+                        userInfo: [NSLocalizedDescriptionKey: "The volume “Dana's Disk” is out of space.", NSUnderlyingErrorKey: full])
+        #expect(LogFile.describe(e) == "NSCocoaErrorDomain 640, from NSPOSIXErrorDomain 28")
+        struct Ours: LoggableError { var errorDescription: String? { "No microphone is available." } }
+        #expect(LogFile.describe(Ours()) == "No microphone is available.")
         #expect(LogFile.describe(FolderError.duplicate("Dana 1:1s")) == "FolderError")
         #expect(LogFile.describe(AgentError("Dana said no")) == "AgentError")
     }

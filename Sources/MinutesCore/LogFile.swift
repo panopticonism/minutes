@@ -61,12 +61,21 @@ public final class LogFile: @unchecked Sendable {
         try? h.write(contentsOf: Data(line.utf8))
     }
 
-    /// An error for the log: its kind, code and message, with the home folder (and so the user's name) left out.
-    /// Messages that repeat what the user or an AI wrote are left out too.
+    /// An error for the log: what kind it is and its code. Messages are left out, since macOS puts the names
+    /// of files, folders and disks in them, and others repeat what the user or an AI wrote. Minutes' own
+    /// errors that name nothing (`LoggableError`) keep theirs.
     public static func describe(_ error: Error) -> String {
+        if let e = error as? LoggableError { return e.localizedDescription }
         if error is FolderError || error is AgentError { return "\(type(of: error))" }
-        let e = error as NSError
-        return "\(e.domain) \(e.code): \(e.localizedDescription)"
-            .replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~")
+        var parts: [String] = []
+        var next: NSError? = error as NSError
+        while let e = next, parts.count < 4 {
+            parts.append("\(e.domain) \(e.code)")
+            next = e.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return parts.joined(separator: ", from ")
     }
 }
+
+/// An error of Minutes' own whose message may go in the log: it never holds a name or anything said or typed.
+public protocol LoggableError: LocalizedError {}

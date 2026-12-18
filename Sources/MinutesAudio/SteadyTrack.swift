@@ -19,6 +19,8 @@ public final class SteadyTrack {
     private var converter: AVAudioConverter?
     private var lastArrival: Date?
     private var interrupted = false
+    /// Silence still to add for a hole that a pause began in.
+    private var owed: TimeInterval = 0
     private lazy var silentSecond = silence(frames: AVAudioFrameCount(Self.sampleRate))
 
     public init() {}
@@ -26,8 +28,12 @@ public final class SteadyTrack {
     /// The device went away or is being switched: fill the hole when audio comes back.
     public func interrupt() { interrupted = true }
 
-    /// Recording was paused: the paused stretch is left out, so there's no hole to fill.
-    public func pause() {
+    /// Recording was paused: the paused stretch is left out, so there's no hole to fill. But if the sound had
+    /// already stopped by then, the part before the pause is a hole like any other.
+    public func pause(at now: Date) {
+        if let lastArrival, interrupted || now.timeIntervalSince(lastArrival) > 1 {
+            owed += max(0, now.timeIntervalSince(lastArrival))
+        }
         interrupted = false
         lastArrival = nil
     }
@@ -35,11 +41,11 @@ public final class SteadyTrack {
     /// The buffers to add to the track for a mono buffer whose last sample arrived at `arrived`.
     public func add(_ buffer: AVAudioPCMBuffer, arrived: Date) -> [AVAudioPCMBuffer] {
         guard buffer.frameLength > 0, let steady = convert(buffer) else { return [] }
-        var out: [AVAudioPCMBuffer] = []
         if interrupted, let lastArrival {
-            let length = Double(buffer.frameLength) / buffer.format.sampleRate
-            out = silence(seconds: arrived.timeIntervalSince(lastArrival) - length)
+            owed += max(0, arrived.timeIntervalSince(lastArrival) - Double(buffer.frameLength) / buffer.format.sampleRate)
         }
+        var out = silence(seconds: owed)
+        owed = 0
         interrupted = false
         lastArrival = arrived
         out.append(steady)

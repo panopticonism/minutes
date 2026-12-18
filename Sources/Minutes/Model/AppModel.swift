@@ -1,4 +1,5 @@
 import AppKit
+import MinutesAudio
 import MinutesCore
 import Observation
 
@@ -28,18 +29,23 @@ final class AppModel {
     /// Bumped when a meeting's files change underneath an open view (e.g. Claude saved a summary).
     private(set) var revision = 0
 
-    var claudeAccess: Bool {
-        didSet {
-            guard claudeAccess != oldValue else { return }
-            if !claudeAccess {
-                // No AI may read meetings now, so Ask goes away entirely (and anything running stops).
-                chat.stop()
-                showingAsk = false
-            }
-            Log.write(.app, "AI access \(Log.on(claudeAccess))")
-            do { try store.saveSettings(SharedSettings(claudeAccess: claudeAccess)) }
-            catch { fail("Couldn't save the setting", error) }
+    /// Whether AI may read meetings, as it is in the settings file every AI path checks.
+    private(set) var claudeAccess: Bool
+
+    /// The switch only moves once the file has changed, so it never shows "off" while AI still has access.
+    func setClaudeAccess(_ on: Bool) {
+        if !on {
+            // No AI may read meetings now, so Ask goes away entirely (and anything running stops).
+            chat.stop()
+            showingAsk = false
         }
+        do { try store.saveSettings(SharedSettings(claudeAccess: on)) }
+        catch {
+            fail("AI access is still \(Log.on(!on)), because the setting couldn't be saved", error, logged: "Couldn't change AI access")
+            return
+        }
+        claudeAccess = on
+        Log.write(.app, "AI access \(Log.on(on))")
     }
 
     var isRecording: Bool { recording != nil }
@@ -69,7 +75,11 @@ final class AppModel {
         self.chat = ChatModel(store: store)
         try? store.ensureDirectories()
         claudeAccess = store.loadSettings().claudeAccess
+        store.backUpFolders()
+        ChatEngines.removeOldWorkDir(store)
         reload()
+        checkPrivacyFiles()
+        recoverInterrupted()
         // Claude can rename meetings or save summaries through MCP while the app is open.
         watcher = DirectoryWatcher(url: store.meetingsDir) { [weak self] in
             Task { @MainActor in self?.externalChange() }
@@ -235,6 +245,18 @@ final class AppModel {
         meetings = store.meetings()
         folders = store.folders()
         if case .folder(let id) = scope, !folders.contains(where: { $0.id == id }) { scope = .all }
+    }
+
+    /// Files that decide what AI may read, and can't be read themselves: AI is kept out, and the user told.
+    private func checkPrivacyFiles() {
+        var problems: [String] = []
+        if !store.settingsAreReadable {
+            problems.append("Minutes' settings file can't be read, so AI access is off. Turn it on again under Settings → AI if you want it.")
+        }
+        if !store.foldersAreReadable { problems.append(StoreError.foldersUnreadable.localizedDescription) }
+        guard !problems.isEmpty else { return }
+        Log.write(.app, "PROBLEM can't read: settings \(!store.settingsAreReadable), folders \(!store.foldersAreReadable)")
+        errorMessage = problems.joined(separator: "\n\n")
     }
 
     private func externalChange() {
@@ -403,6 +425,13 @@ final class AppModel {
         cancelEnding()
         CallPrompt.hide()
         await session.stop()
+        // Someone else asked for the stop as well and has done the rest; there may be a new recording by now.
+        guard recording === session else { return }
+        if session.isUnsaved {
+            guard !isKeepingOn else { return }
+            await keepSaving(session)
+            guard recording === session else { return }
+        }
         recording = nil
         reload()
         selection = session.meeting.id
@@ -418,6 +447,84 @@ final class AppModel {
         } else {
             offerLogin()
         }
+    }
+
+    /// The disk is full, say: holds on to the meeting until it can be saved.
+    private func keepSaving(_ session: RecordingSession) async {
+        isKeepingOn = true
+        defer { isKeepingOn = false }
+        errorMessage = "The meeting couldn't be saved completely. If the disk is full, make some room. Minutes keeps trying, so leave it open until this meeting is done."
+        while session.isUnsaved {
+            try? await Task.sleep(for: .seconds(3))
+            session.saveEverything()
+        }
+    }
+    @ObservationIgnored private var isKeepingOn = false
+
+    /// Quitting: finishes the recording first, however far along it is. False when that can't be saved yet,
+    /// and quitting would lose it.
+    func finishBeforeQuitting() async -> Bool {
+        if isStarting {
+            // It stops as soon as it has started. Not waited for for long: macOS may be asking for permission.
+            stopRequested = true
+            for _ in 0..<50 where isStarting { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        guard let session = recording, !isStarting else { return true }
+        cancelEnding()
+        await session.stop()
+        if session.isUnsaved { session.saveEverything() }
+        guard session.isUnsaved else { return true }
+        Log.write(.app, "PROBLEM not quitting: the meeting isn't saved yet")
+        Task { await stopRecording() } // tells the user and keeps trying
+        return false
+    }
+
+    /// Finishes meetings whose recording was cut off by a crash, a forced quit or the Mac going off.
+    private func recoverInterrupted() {
+        let found = store.interrupted()
+        guard !found.isEmpty else { return }
+        let store = store
+        Task {
+            var saved: [Meeting] = []
+            for m in found {
+                guard recording?.meeting.id != m.id, let lock = store.recordingLock(for: m.id) else { continue } // being recorded
+                defer {
+                    withExtendedLifetime(lock) {}
+                    store.removeRecordingLock(for: m.id)
+                }
+                for (speaker, stream) in store.liveAudioFiles(for: m.id) {
+                    do { try await LiveAudio.finish(stream, as: store.audioURL(for: m.id, speaker: speaker)) }
+                    catch { Log.problem(.audio, "finishing an audio file of \(m.id)", error) }
+                }
+                guard m.endedAt == nil else { continue }
+                var audio: [Speaker: TimeInterval] = [:]
+                for (speaker, url) in store.audioFiles(for: m.id) { audio[speaker] = LiveAudio.seconds(of: url) }
+                do {
+                    let fillIn = audio.isEmpty ? (store.audioFiles(for: m.id).isEmpty ? "" : " Its audio file can't be opened.") : " If the end of the transcript is missing, Transcribe from Audio, in the meeting's ⋯ menu, makes it complete."
+                    if let done = try store.closeInterrupted(id: m.id, audio: audio,
+                                                             warning: "Minutes was cut off during this recording. This is what was recorded until then." + fillIn) {
+                        Log.write(.recording, "recovered \(m.id), which was cut off: \(Int(done.duration ?? 0)) s, audio of \(audio.count) sides")
+                        saved.append(done)
+                    } else {
+                        try store.trash(id: m.id)
+                        Log.write(.recording, "removed \(m.id), which was cut off before anything was recorded")
+                    }
+                } catch { Log.problem(.recording, "recovering \(m.id)", error) }
+            }
+            reload()
+            revision += 1
+            guard let newest = saved.first else { return }
+            if recording == nil, !showingAsk { selection = newest.id }
+            let what = saved.count == 1 ? "“\(newest.title)” was cut off while it was being recorded. What was recorded until then is saved."
+                                        : "\(saved.count) meetings were cut off while they were being recorded. What was recorded until then is saved."
+            errorMessage = [errorMessage, what].compactMap { $0 }.joined(separator: "\n\n")
+        }
+    }
+
+    /// Puts back the lines that were left out as echoes.
+    func restoreEchoes(_ id: String) {
+        do { try store.restoreEchoes(id: id); revision += 1 }
+        catch { fail("Couldn't put the lines back", error) }
     }
 
     /// Tells apart the people on the other side and labels their lines (Speaker 2, Speaker 3, …).
@@ -510,7 +617,7 @@ final class AppModel {
     func chaptersUnavailable(for m: Meeting) -> String? {
         if !claudeAccess { return "AI access is off in Settings → AI." }
         if isHiddenFromClaude(m) { return "This meeting is hidden from AI." }
-        if m.endedAt == nil { return "Chapters can be made once the recording has stopped." }
+        if m.endedAt == nil || recording?.meeting.id == m.id { return "Chapters can be made once the recording has stopped." }
         if (m.duration ?? 0) < ChapterPlanner.minimumLength { return "This meeting is too short for chapters." }
         return ChapterMaker.unavailableReason
     }
@@ -573,6 +680,7 @@ final class AppModel {
                 }
                 for (speaker, url) in result.repaired { try store.replaceAudio(for: id, speaker: speaker, with: url) }
                 try store.saveTranscript(result.segments, id: id)
+                try store.saveEchoes(result.echoes, id: id)
                 revision += 1
                 if !result.repaired.isEmpty {
                     errorMessage = "The transcript is back. Some of the audio had been saved too fast, so it was put back to normal speed. The original file is kept in the meeting's folder."
@@ -628,12 +736,23 @@ final class AppModel {
 
     // MARK: Editing
 
-    func update(_ meeting: Meeting) {
+    /// Changes only what `change` touches, in the meeting as it is on disk right now.
+    func update(_ id: String, _ change: (inout Meeting) -> Void) {
         do {
-            try store.save(meeting)
+            try store.updateMeeting(id: id, change)
             reload()
         } catch {
-            fail(nil, error, logged: "Couldn't save the meeting")
+            fail("Couldn't save the meeting", error)
+        }
+    }
+
+    func setHidden(_ hidden: Bool, _ id: String) {
+        do {
+            try store.setHidden(hidden, id: id)
+            reload()
+        } catch {
+            fail(hidden ? "The meeting isn't hidden from AI, because that couldn't be saved" : "The meeting is still hidden from AI", error,
+                 logged: "Couldn't change hiding")
         }
     }
 

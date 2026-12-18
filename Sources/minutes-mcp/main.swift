@@ -25,6 +25,12 @@ if args.contains("--help") || args.contains("-h") {
 }
 
 let server = MCPServer(store: MeetingStore())
+// Only set by Minutes itself, for a question asked in the app.
+if let path = ProcessInfo.processInfo.environment[ReadLog.variable], !path.isEmpty {
+    let log = ReadLog(url: URL(fileURLWithPath: path))
+    log.begin()
+    server.onRead = log.add
+}
 let out = FileHandle.standardOutput
 while let line = readLine(strippingNewline: true) {
     if line.allSatisfy(\.isWhitespace) { continue }

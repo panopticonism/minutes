@@ -183,9 +183,59 @@ private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any])
         #expect(EchoFilter.isEcho(echo, of: [them]))
         #expect(!EchoFilter.isEcho(reply, of: [them]))
         #expect(!EchoFilter.isEcho(short, of: [them]))
-        #expect(EchoFilter.clean([them, echo, reply]).map(\.text) == [them.text, reply.text])
         let later = Segment(speaker: .me, start: 60, end: 64, text: "Let's move the product launch to March.")
         #expect(!EchoFilter.isEcho(later, of: [them]))
+    }
+
+    /// Words a quarter of a second apart, as the speech model reports them.
+    private func line(_ speaker: Speaker, at start: Double, _ text: String) -> Segment {
+        let words = text.split(separator: " ").enumerated().map { TimedWord(String($1), at: start + Double($0) * 0.25) }
+        return Segment(speaker: speaker, start: start, end: words.last!.start + 0.25, text: text, words: words)
+    }
+
+    @Test func answersThatReuseTheQuestionAreKept() {
+        let question = line(.them, at: 2, "Do you think we can ship the new billing page by Friday, or do you want to move it to next week?")
+        for answer in ["I think we can do it by Friday", "Yes we can", "No, we want to move it to next week", "Can you move it?", "Next week"] {
+            // Right after the question, with and without the time of each word.
+            let exact = line(.me, at: question.end + 0.3, answer)
+            #expect(!EchoFilter.isEcho(exact, of: [question]), "\(answer)")
+            var rough = exact, roughQuestion = question
+            rough.words = []
+            roughQuestion.words = []
+            if answer.split(separator: " ").count > 2 { #expect(!EchoFilter.isEcho(rough, of: [roughQuestion]), "\(answer)") }
+        }
+    }
+
+    @Test func theUsersOwnQuestionIsKeptWhenTheOtherSideRepeatsIt() {
+        var s: [Segment] = [], echoes: [Segment] = []
+        TranscriptMerge.insert(line(.me, at: 10, "Can we move the launch to March?"), into: &s, echoes: &echoes)
+        TranscriptMerge.insert(line(.them, at: 12.5, "Can we move the launch to March? I think so."), into: &s, echoes: &echoes)
+        #expect(s.map(\.speaker) == [.me, .them])
+        #expect(echoes.isEmpty)
+    }
+
+    @Test func aGarbledCopyHeardAMomentLaterIsAnEcho() {
+        let said = line(.them, at: 2, "we should move the launch to the first week of March")
+        #expect(EchoFilter.isEcho(line(.me, at: 2.2, "we should move the lunch to the first weak of March"), of: [said]))
+        // Split into two lines by the speech model, the second one still lines up.
+        #expect(EchoFilter.isEcho(line(.me, at: 2 + 5 * 0.25 + 0.25, "to the first week of March"), of: [said]))
+    }
+
+    @Test func echoesCanBePutBack() throws {
+        let store = MeetingStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        let m = try store.createMeeting()
+        var s: [Segment] = [], echoes: [Segment] = []
+        for l in [line(.them, at: 5, "shall we start with the budget"), line(.me, at: 5.2, "shall we start with the budget"), line(.me, at: 9, "go ahead")] {
+            TranscriptMerge.insert(l, into: &s, echoes: &echoes)
+        }
+        try store.saveTranscript(s, id: m.id)
+        try store.saveEchoes(echoes, id: m.id)
+        #expect(store.transcript(id: m.id).map(\.text) == ["shall we start with the budget", "go ahead"])
+        #expect(store.echoes(id: m.id).count == 1)
+        try store.restoreEchoes(id: m.id)
+        #expect(store.transcript(id: m.id).map(\.speaker) == [.them, .me, .me])
+        #expect(store.echoes(id: m.id).isEmpty)
     }
 }
 

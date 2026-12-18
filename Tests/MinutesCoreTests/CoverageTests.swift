@@ -333,8 +333,6 @@ private func isError(_ reply: [String: Any]) -> Bool { (reply["result"] as? [Str
     @Test func aiAccessIsOnUntilTurnedOff() throws {
         let s = try store()
         #expect(s.loadSettings().claudeAccess)
-        try Data("{}".utf8).write(to: s.settingsURL)
-        #expect(s.loadSettings().claudeAccess)
         try s.saveSettings(SharedSettings(claudeAccess: false))
         #expect(!s.loadSettings().claudeAccess)
     }

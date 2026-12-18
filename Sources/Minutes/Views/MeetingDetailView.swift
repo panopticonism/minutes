@@ -19,6 +19,7 @@ struct MeetingDetailView: View {
     @State private var segments: [Segment] = []
     @State private var summary: String?
     @State private var chapters: [Chapter] = []
+    @State private var echoes: [Segment] = []
     @State private var loaded = false
     @State private var confirmTrash = false
     @State private var confirmTranscribe = false
@@ -62,7 +63,7 @@ struct MeetingDetailView: View {
                                emptyAction: canTranscribe && model.transcribing[meetingID] == nil
                                    ? ("Transcribe from Audio", { model.transcribeFromAudio(meetingID) }) : nil,
                                onSeek: player.map { p in { t in p.seek(to: t); p.play() } },
-                               editing: transcriptEditing, jump: jump, chapters: chapters, top: AnyView(chaptersPanel))
+                               editing: transcriptEditing, jump: jump, chapters: chapters, top: AnyView(aboveTranscript))
             }
         }
         .task { load(); takeCitation() }
@@ -164,7 +165,7 @@ struct MeetingDetailView: View {
     /// This meeting's own actions, in its header rather than the window toolbar (which stays the same everywhere).
     private var headerActions: some View {
         let hiddenFolder = meeting.flatMap { model.folder(of: $0) }.flatMap { $0.hiddenFromClaude ? $0 : nil }
-        let hidden = (meeting?.hiddenFromClaude ?? false) || hiddenFolder != nil
+        let hidden = meeting.map { model.isHiddenFromClaude($0) } ?? false
         return HStack(spacing: 6) {
             if model.claudeAccess {
                 Button {
@@ -178,7 +179,7 @@ struct MeetingDetailView: View {
                 .help(hidden ? "Hidden from AI, so there's nothing to ask about" : "Ask an AI about this meeting")
             }
             Button {
-                setHidden(!hidden)
+                model.setHidden(!hidden, meetingID)
             } label: {
                 Image(systemName: hidden ? "eye.slash.fill" : "eye")
             }
@@ -233,6 +234,15 @@ struct MeetingDetailView: View {
         }
     }
 
+    private var aboveTranscript: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !echoes.isEmpty {
+                EchoNote(lines: echoes) { model.restoreEchoes(meetingID) }
+            }
+            chaptersPanel
+        }
+    }
+
     private var chaptersPanel: some View {
         let reason = meeting.flatMap { model.chaptersUnavailable(for: $0) }
         // Not worth a button on a short or live meeting, or when AI is kept away from it.
@@ -255,6 +265,7 @@ struct MeetingDetailView: View {
         segments = model.store.transcript(id: meetingID)
         summary = model.store.summary(id: meetingID)
         chapters = model.store.chapters(id: meetingID)
+        echoes = model.store.echoes(id: meetingID)
         player = meeting.flatMap { MeetingPlayer(store: model.store, meeting: $0) }
         tab = summary != nil ? .summary : (segments.isEmpty && !notes.isEmpty ? .notes : .transcript)
     }
@@ -281,21 +292,15 @@ struct MeetingDetailView: View {
         }
         segments = model.store.transcript(id: meetingID)
         chapters = model.store.chapters(id: meetingID)
+        echoes = model.store.echoes(id: meetingID)
     }
 
     private func saveTitle() {
-        guard var m = meeting else { return }
+        guard let m = meeting else { return }
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, t != m.title else { title = m.title; return }
-        m.title = t
         storedTitle = t
-        model.update(m)
-    }
-
-    private func setHidden(_ hidden: Bool) {
-        guard var m = meeting else { return }
-        m.hiddenFromClaude = hidden
-        model.update(m)
+        model.update(m.id) { $0.title = t }
     }
 
     private var notesStatus: String {
@@ -339,11 +344,9 @@ struct MeetingDetailView: View {
     }
 
     private func renameVoice(_ key: String, _ name: String) {
-        guard var m = meeting else { return }
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        m.speakerNames[key] = n.isEmpty ? nil : n
-        model.update(m)
-        model.learnVoice(key, name: n, meetingID: m.id)
+        model.update(meetingID) { $0.speakerNames[key] = n.isEmpty ? nil : n }
+        model.learnVoice(key, name: n, meetingID: meetingID)
     }
 
     /// Runs the vocabulary over the saved transcript (for lists made after the meeting).
@@ -389,6 +392,52 @@ struct MeetingDetailView: View {
         let md = TranscriptFormatter.markdown(meeting: m, segments: segments, notes: notes, summary: summary, chapters: chapters)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(md, forType: .string)
+    }
+}
+
+/// Says which microphone lines were left out as echoes of the speakers, and puts them back.
+private struct EchoNote: View {
+    let lines: [Segment]
+    let onRestore: () -> Void
+    @State private var showing = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(lines.count == 1 ? "1 line from your microphone repeated your speakers and was left out."
+                                  : "\(lines.count) lines from your microphone repeated your speakers and were left out.")
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.inkSecondary)
+            Button("Show") { showing = true }
+                .buttonStyle(HeaderButtonStyle())
+                .popover(isPresented: $showing, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(lines) { line in
+                                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                        Text(TranscriptFormatter.timestamp(line.start))
+                                            .font(.system(size: 11.5).monospacedDigit())
+                                            .foregroundStyle(Palette.inkTertiary)
+                                        Text(line.text)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(Palette.ink)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 260)
+                        .fixedSize(horizontal: false, vertical: true)
+                        Button(lines.count == 1 ? "Put It Back" : "Put Them Back") {
+                            showing = false
+                            onRestore()
+                        }
+                    }
+                    .padding(16)
+                    .frame(width: 380)
+                }
+        }
     }
 }
 

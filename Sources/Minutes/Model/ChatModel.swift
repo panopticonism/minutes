@@ -57,11 +57,11 @@ final class ChatModel {
         if current == nil { newChat() }
         guard var chat = current else { return }
 
-        let history = chat.messages
+        let earlier = chat.messages
         if chat.messages.isEmpty { chat.title = Chat.title(from: question) }
         chat.messages.append(ChatMessage(role: .user, text: question))
         let kind = ChatPrefs.selectedEngine
-        var answer = ChatMessage(role: .assistant, text: "", engine: kind.title)
+        var answer = ChatMessage(role: .assistant, text: "", engine: kind.title, stayedOnMac: kind == .localServer)
         chat.messages.append(answer)
         chat.updatedAt = Date()
         put(chat)
@@ -69,6 +69,12 @@ final class ChatModel {
 
         guard store.loadSettings().claudeAccess else {
             answer.error = "AI access is off, so the assistant can't read any meetings. Turn it on under Settings → AI."
+            update(chat.id, answer)
+            return
+        }
+
+        if let why = chat.context?.unavailable(in: store) {
+            answer.error = why
             update(chat.id, answer)
             return
         }
@@ -82,11 +88,13 @@ final class ChatModel {
             return
         }
         answer.engine = kind == .localServer ? "\(kind.title) · \(engine.name)" : kind.title
+        let history = ChatHistory(earlier, toThisMac: kind == .localServer, store: store)
+        if let note = history.note { answer.steps.append(note) }
         update(chat.id, answer)
 
         let chatID = chat.id
         runningChatID = chatID
-        let prompt = ChatPrompt.prompt(history: history, question: question, context: chat.context)
+        let prompt = ChatPrompt.prompt(history: history.messages, question: question, context: chat.context)
         task = Task { [weak self] in
             var live = answer
             let began = Date()
@@ -97,6 +105,7 @@ final class ChatModel {
                     case .text(let t): live.text += t
                     case .answer(let t): live.text = t
                     case .step(let s): if live.steps.last != s { live.steps.append(s) }
+                    case .read(let ids): live.sources = history.sources.map { Array($0.union(ids)).sorted() }
                     }
                     self?.update(chatID, live, save: false)
                 }

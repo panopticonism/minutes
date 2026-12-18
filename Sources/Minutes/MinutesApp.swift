@@ -135,8 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model, model.isRecording else { return .terminateNow }
         Task { @MainActor in
-            await model.stopRecording()
-            sender.reply(toApplicationShouldTerminate: true)
+            sender.reply(toApplicationShouldTerminate: await model.finishBeforeQuitting())
         }
         return .terminateLater
     }

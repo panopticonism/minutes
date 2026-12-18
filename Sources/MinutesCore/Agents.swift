@@ -11,6 +11,35 @@ public enum AgentEvent: Equatable, Sendable {
     case answer(String)
     /// Something the agent did, like "Read folder “Sales calls”".
     case step(String)
+    /// The ids of the meetings the answer draws on, when that's known.
+    case read([String])
+}
+
+/// The meetings an agent read during one question, written down by the Minutes MCP server it ran. The app
+/// names the file in the server's environment, reads it when the answer is in, and deletes it.
+public struct ReadLog: Sendable {
+    public static let variable = "MINUTES_READ_LOG"
+    public let url: URL
+    public init(url: URL) { self.url = url }
+
+    /// Called as the server starts, so "read nothing" can be told from "nobody kept track".
+    public func begin() {
+        FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+    }
+
+    public func add(_ ids: [String]) {
+        guard !ids.isEmpty, let h = try? FileHandle(forWritingTo: url) else { return }
+        defer { try? h.close() }
+        _ = try? h.seekToEnd()
+        try? h.write(contentsOf: Data((ids.joined(separator: "\n") + "\n").utf8))
+    }
+
+    /// The ids, each once; nil when the server never started. Deletes the file.
+    public func take() -> [String]? {
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return Array(Set(text.split(separator: "\n").map(String.init))).sorted()
+    }
 }
 
 public struct AgentError: LocalizedError, Equatable, Sendable {

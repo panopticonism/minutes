@@ -57,9 +57,20 @@ private func isSilent(_ b: AVAudioPCMBuffer) -> Bool {
     @Test func aPauseIsLeftOut() {
         let track = SteadyTrack()
         _ = track.add(tone(rate: 48_000, seconds: 0.1), arrived: t0)
-        track.interrupt()
-        track.pause()
+        track.pause(at: t0 + 0.05)
         #expect(track.add(tone(rate: 48_000, seconds: 0.1), arrived: t0 + 600).count == 1)
+    }
+
+    @Test func aHoleThatAPauseBeganInIsStillFilled() {
+        for noticed in [true, false] {
+            let track = SteadyTrack()
+            _ = track.add(tone(rate: 48_000, seconds: 0.1), arrived: t0)
+            if noticed { track.interrupt() } // the device was seen to be gone, or wasn't yet
+            track.pause(at: t0 + 300)
+            let out = track.add(tone(rate: 48_000, seconds: 0.1), arrived: t0 + 900)
+            #expect(abs(seconds(out) - 300.1) < 0.01)
+            #expect(track.add(tone(rate: 48_000, seconds: 0.1), arrived: t0 + 900.1).count == 1)
+        }
     }
 
     @Test func nothingToFillBeforeTheFirstSound() {

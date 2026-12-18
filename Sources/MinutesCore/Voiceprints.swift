@@ -65,10 +65,15 @@ public enum VoiceMatch {
 extension MeetingStore {
     public var voicesURL: URL { root.appendingPathComponent("voices.json") }
 
-    public func voiceprints() -> [Voiceprint] {
-        guard let data = try? Data(contentsOf: voicesURL) else { return [] }
-        return ((try? Self.decoder.decode([Voiceprint].self, from: data)) ?? [])
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    public func voiceprints() -> [Voiceprint] { (try? readVoiceprints()) ?? [] }
+
+    /// Throws when there is a list but it can't be read, so it's never replaced by a shorter one.
+    private func readVoiceprints() throws -> [Voiceprint] {
+        do {
+            return try Self.decoder.decode([Voiceprint].self, from: Data(contentsOf: voicesURL))
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        } catch CocoaError.fileReadNoSuchFile { return [] }
+        catch { throw StoreError.voicesUnreadable }
     }
 
     public func saveVoiceprints(_ prints: [Voiceprint]) throws {
@@ -80,7 +85,7 @@ extension MeetingStore {
     public func learnVoice(_ name: String, sample: [Float]) throws {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !n.isEmpty, !sample.isEmpty else { return }
-        var prints = voiceprints()
+        var prints = try readVoiceprints()
         if let i = prints.firstIndex(where: { $0.name.localizedCaseInsensitiveCompare(n) == .orderedSame }) {
             // The same recording named twice adds nothing new.
             if !prints[i].samples.contains(sample) { prints[i].samples.append(sample) }
@@ -93,7 +98,7 @@ extension MeetingStore {
     }
 
     public func forgetVoice(id: String) throws {
-        try saveVoiceprints(voiceprints().filter { $0.id != id })
+        try saveVoiceprints(readVoiceprints().filter { $0.id != id })
     }
 
     // Each meeting keeps the embedding of every voice found on the other side (`speakers.json`,

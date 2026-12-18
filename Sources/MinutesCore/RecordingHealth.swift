@@ -74,18 +74,35 @@ public enum SoundLevel {
 
 /// Puts a transcript together from the two sides' lines, in any order they arrive.
 public enum TranscriptMerge {
-    /// Adds a line in time order, leaving out the microphone's copy of what the speakers played (see
-    /// `EchoFilter`). Either side of an echo can arrive first. Returns whether anything changed.
-    @discardableResult
-    public static func insert(_ segment: Segment, into segments: inout [Segment]) -> Bool {
-        let near = segments.filter { abs($0.start - segment.start) < 30 }
-        if segment.speaker == .me, EchoFilter.isEcho(segment, of: near) { return false }
-        if segment.speaker == .them {
-            let context = near + [segment]
-            segments.removeAll { $0.speaker == .me && abs($0.start - segment.start) < 30 && EchoFilter.isEcho($0, of: context) }
+    /// Adds a line in time order. The microphone's copy of what the speakers played (see `EchoFilter`) goes
+    /// to `echoes` instead, so it can be put back. Either side of an echo can arrive first.
+    public static func insert(_ segment: Segment, into segments: inout [Segment], echoes: inout [Segment]) {
+        func isNear(_ s: Segment) -> Bool { abs(s.start - segment.start) < 60 }
+        if segment.speaker == .me, EchoFilter.isEcho(segment, of: segments.filter(isNear)) {
+            add(segment, to: &echoes)
+            return
         }
-        let i = segments.firstIndex { $0.start > segment.start } ?? segments.endIndex
-        segments.insert(segment, at: i)
-        return true
+        if segment.speaker == .them {
+            let context = segments.filter { isNear($0) && $0.speaker == .them } + [segment]
+            let found = segments.filter { $0.speaker == .me && isNear($0) && EchoFilter.isEcho($0, of: context) }
+            if !found.isEmpty {
+                let ids = Set(found.map(\.id))
+                segments.removeAll { ids.contains($0.id) }
+                for echo in found { add(echo, to: &echoes) }
+            }
+        }
+        add(segment, to: &segments)
+    }
+
+    /// The transcript with the lines that were taken for echoes back in their places.
+    public static func restoring(_ echoes: [Segment], to segments: [Segment]) -> [Segment] {
+        var all = segments
+        let there = Set(segments.map(\.id))
+        for echo in echoes where !there.contains(echo.id) { add(echo, to: &all) }
+        return all
+    }
+
+    private static func add(_ segment: Segment, to segments: inout [Segment]) {
+        segments.insert(segment, at: segments.firstIndex { $0.start > segment.start } ?? segments.endIndex)
     }
 }

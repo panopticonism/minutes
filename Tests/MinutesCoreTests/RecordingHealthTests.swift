@@ -58,12 +58,13 @@ import Testing
     }
 
     @Test func linesMergeInOrderWithoutEchoes() {
-        var s: [Segment] = []
+        var s: [Segment] = [], echoes: [Segment] = []
         let said = "we should move the launch to the first week of March"
-        TranscriptMerge.insert(Segment(speaker: .me, start: 10.4, end: 14, text: said), into: &s)
-        TranscriptMerge.insert(Segment(speaker: .me, start: 20, end: 22, text: "sounds good to me"), into: &s)
-        TranscriptMerge.insert(Segment(speaker: .them, start: 10, end: 14, text: said), into: &s)
+        TranscriptMerge.insert(Segment(speaker: .me, start: 10.4, end: 14, text: said), into: &s, echoes: &echoes)
+        TranscriptMerge.insert(Segment(speaker: .me, start: 20, end: 22, text: "sounds good to me"), into: &s, echoes: &echoes)
+        TranscriptMerge.insert(Segment(speaker: .them, start: 10, end: 14, text: said), into: &s, echoes: &echoes)
         #expect(s.map(\.speaker) == [.them, .me])
         #expect(s.map(\.start) == [10, 20])
+        #expect(echoes.map(\.start) == [10.4])
     }
 }

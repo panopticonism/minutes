@@ -28,6 +28,9 @@ public final class MCPServer {
 
     let store: MeetingStore
     let now: () -> Date
+    /// Told the ids of the meetings each answer reveals anything of, so Ask can leave an earlier answer out
+    /// once a meeting it came from is hidden.
+    public var onRead: (([String]) -> Void)?
 
     public init(store: MeetingStore, now: @escaping () -> Date = Date.init) {
         self.store = store
@@ -346,6 +349,7 @@ public final class MCPServer {
         let all = store.meetings(in: scope, includeHidden: false).filter { m in
             (from.map { m.startedAt >= $0 } ?? true) && (to.map { m.startedAt < $0 } ?? true)
         }
+        onRead?(all.prefix(limit).map(\.id))
         guard !all.isEmpty else { return Output(text: "No meetings in \(name)\(from != nil || to != nil ? " in that date range" : "").") }
         var out = "# \(name)\n\n\(all.count) meeting\(all.count == 1 ? "" : "s"), newest first.\n"
         var included = 0
@@ -374,12 +378,14 @@ public final class MCPServer {
         }
         if id == "latest" {
             guard let m = visibleMeetings.first else { throw ToolError(message: "There are no meetings yet.") }
+            onRead?([m.id])
             return m
         }
         guard MeetingStore.isValidID(id), let m = store.meeting(id: id),
               !store.isHiddenFromClaude(m, folders: store.folders()) else {
             throw ToolError(message: "No meeting with id \(id). Use list_meetings or search_meetings to find ids.")
         }
+        onRead?([m.id])
         return m
     }
 
@@ -392,6 +398,7 @@ public final class MCPServer {
         }
         guard !all.isEmpty else { return Output(text: "No meetings found.") }
         let shown = all.prefix(limit)
+        onRead?(shown.map(\.id))
         var lines = ["\(all.count) meeting\(all.count == 1 ? "" : "s")\(all.count > shown.count ? ", newest \(shown.count) shown" : ""):"]
         for m in shown {
             let segs = store.transcript(id: m.id)
@@ -424,6 +431,7 @@ public final class MCPServer {
         let limit = min(max(intArg(args["limit"]) ?? 10, 1), 50)
         let results = store.search(q, includeHidden: false, in: try scope(args))
         guard !results.isEmpty else { return Output(text: "No meetings mention “\(q)”.") }
+        onRead?(results.prefix(limit).map(\.meeting.id))
         var out: [String] = []
         for r in results.prefix(limit) {
             out.append("### \(r.meeting.title) (`\(r.meeting.id)`, \(folderName(of: r.meeting)), \(TranscriptFormatter.dateLine(r.meeting)))")
@@ -452,12 +460,11 @@ public final class MCPServer {
     }
 
     func setTitle(_ args: [String: Any]) throws -> Output {
-        var m = try visibleMeeting(args)
+        let m = try visibleMeeting(args)
         let title = (args["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\n", with: " ")
         guard !title.isEmpty, title.count <= 200 else { throw ToolError(message: "title must be 1–200 characters") }
-        m.title = title
-        try store.save(m)
+        try store.updateMeeting(id: m.id) { $0.title = title } // only the title: the user may be hiding it right now
         return Output(text: "Renamed `\(m.id)` to “\(title)”.")
     }
 
@@ -465,7 +472,7 @@ public final class MCPServer {
 
     func intArg(_ v: Any?) -> Int? {
         if let i = v as? Int { return i }
-        if let d = v as? Double { return Int(d) }
+        if let d = v as? Double { return d.isFinite ? Int(min(max(d, -1e9), 1e9)) : nil } // Int(1e30) would crash
         if let s = v as? String { return Int(s) }
         return nil
     }
