@@ -1,6 +1,6 @@
 import Foundation
 
-/// A run of consecutive segments by the same speaker, shown as one paragraph.
+/// A run of consecutive segments by the same speaker. Shown as one block, in `paragraphs` when it's long.
 public struct Turn: Hashable, Sendable, Identifiable {
     public var id: UUID
     public var speaker: Speaker
@@ -8,8 +8,68 @@ public struct Turn: Hashable, Sendable, Identifiable {
     public var text: String
     /// "me", "them", "them-2"…
     public var voice: String = "them"
-    /// The segments this turn was made from, in order.
-    public var segmentIDs: [UUID] = []
+    /// What this turn was made from, in order.
+    public var segments: [Segment] = []
+    public var segmentIDs: [UUID] { segments.map(\.id) }
+}
+
+extension Turn {
+    /// The turn's words in readable paragraphs. A new one starts where the speaker paused between two sentences
+    /// or, when they talk on, at the end of a sentence once the paragraph is a few lines long.
+    public var paragraphs: [String] {
+        let sentences = segments.flatMap(Self.sentences)
+        var left = sentences.reduce(0) { $0 + $1.words }
+        guard left > Self.comfortable else { return [text] }
+        var out: [String] = [], current: [String] = [], length = 0
+        var last: Sentence?
+        for s in sentences {
+            if let last, left >= Self.shortest {
+                let paused = s.start - last.end >= Self.pause
+                let full = length >= Self.comfortable || (paused && length >= Self.short)
+                // Speech the model gave no full stops: rather a break between two phrases than none at all.
+                let endless = length >= Self.longest
+                if last.isComplete ? full : endless {
+                    out.append(current.joined(separator: " "))
+                    (current, length) = ([], 0)
+                }
+            }
+            current.append(s.text)
+            length += s.words
+            left -= s.words
+            last = s
+        }
+        out.append(current.joined(separator: " "))
+        return out
+    }
+
+    /// Paragraph lengths in words, and the pause in seconds that counts as one between thoughts.
+    private static let shortest = 15, short = 25, comfortable = 60, longest = 120
+    private static let pause: TimeInterval = 1
+
+    private struct Sentence {
+        var text: String
+        var words: Int
+        var start: TimeInterval
+        var end: TimeInterval
+        var isComplete: Bool
+    }
+
+    /// A segment's sentences, sharing out its time by words. Only gaps between segments are real pauses.
+    private static func sentences(_ segment: Segment) -> [Sentence] {
+        var texts: [String] = []
+        segment.text.enumerateSubstrings(in: segment.text.startIndex..., options: [.bySentences]) { s, _, _, _ in
+            if let s = s?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { texts.append(s) }
+        }
+        let counts = texts.map { $0.split(whereSeparator: \.isWhitespace).count }
+        let perWord = (segment.end - segment.start) / Double(max(1, counts.reduce(0, +)))
+        var at = segment.start
+        return zip(texts, counts).map { text, count in
+            let start = at
+            at += perWord * Double(count)
+            let end = text.last { !"\"'”’)»".contains($0) }
+            return Sentence(text: text, words: count, start: start, end: at, isComplete: end.map { ".?!…。？！".contains($0) } ?? false)
+        }
+    }
 }
 
 public enum TranscriptFormatter {
@@ -34,11 +94,11 @@ public enum TranscriptFormatter {
         for seg in segments.sorted(by: { $0.start < $1.start }) {
             if var last = turns.last, last.voice == seg.voiceKey, seg.start - lastEnd <= maxGap {
                 last.text += " " + seg.text
-                last.segmentIDs.append(seg.id)
+                last.segments.append(seg)
                 turns[turns.count - 1] = last
             } else {
                 turns.append(Turn(id: seg.id, speaker: seg.speaker, start: seg.start, text: seg.text,
-                                  voice: seg.voiceKey, segmentIDs: [seg.id]))
+                                  voice: seg.voiceKey, segments: [seg]))
             }
             lastEnd = max(lastEnd, seg.end)
         }

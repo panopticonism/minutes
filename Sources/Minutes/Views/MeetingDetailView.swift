@@ -363,7 +363,7 @@ struct MeetingDetailView: View {
     }
 
     private func saveTranscript() {
-        do { try model.store.saveTranscript(segments, id: meetingID) } catch { model.errorMessage = error.localizedDescription }
+        do { try model.store.saveTranscript(segments, id: meetingID) } catch { model.fail(nil, error, logged: "Couldn't save the transcript") }
     }
 
     private func saveNotesSoon() {
@@ -502,7 +502,7 @@ struct TranscriptList: View {
                         let headings = Self.headings(chapters, turns)
                         ForEach(turns) { t in
                             if let h = headings[t.id] { ChapterHeading(title: h) }
-                            TurnView(voice: t.voice, name: name(t.voice), time: t.start, text: t.text, isLive: false,
+                            TurnView(voice: t.voice, name: name(t.voice), time: t.start, text: t.paragraphs.joined(separator: "\n\n"), isLive: false,
                                      marked: marked == t.id, onSeek: onSeek, editing: editing, turn: t)
                                 .id(t.id)
                         }
@@ -594,12 +594,12 @@ struct TurnView: View {
                         .foregroundStyle(Palette.inkTertiary)
                 }
                 if editing != nil, draft == nil {
-                    Button { startEditing() } label: {
-                        Label("Edit", systemImage: "pencil").labelStyle(.titleAndIcon).font(.system(size: 11))
-                    }
+                    Button { startEditing() } label: { Image(systemName: "pencil") }
                         .buttonStyle(.plain)
-                        .foregroundStyle(hovering ? Palette.accent : Palette.inkTertiary)
+                        .foregroundStyle(Palette.inkTertiary)
+                        .opacity(hovering ? 1 : 0)
                         .help("Correct these words, or split them between two people")
+                        .accessibilityLabel("Edit")
                 }
             }
             if draft != nil {
@@ -651,6 +651,10 @@ struct TurnView: View {
                     .lineSpacing(3)
                     .foregroundStyle(isLive ? Palette.inkTertiary : Palette.ink)
                     .frame(maxWidth: 680, alignment: .leading)
+                    // The pencil only exists for a pointer; this is how VoiceOver gets to editing.
+                    .accessibilityActions {
+                        if editing != nil { Button("Edit") { startEditing() } }
+                    }
             }
         }
         .padding(.vertical, marked ? 6 : 0)
@@ -665,11 +669,8 @@ struct TurnView: View {
                 Menu("Speaker") { speakerMenu(editing, turn) }
             }
         }
-        // Each control on its own, so VoiceOver can reach Edit, the speaker and the text field.
+        // Each control on its own, so VoiceOver can reach the speaker, the time and the text field.
         .accessibilityElement(children: .contain)
-        .accessibilityActions {
-            if editing != nil { Button("Edit") { startEditing() } }
-        }
         .alert("Rename speaker", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
             Button("Rename") {
