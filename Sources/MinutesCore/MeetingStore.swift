@@ -362,6 +362,7 @@ public final class MeetingStore: @unchecked Sendable {
     }
 
     /// Case- and accent-insensitive: a line matches when it contains every word of the query.
+    /// Reads every meeting, so the window runs it in the background; a cancelled task gets nothing.
     public func search(_ query: String, includeHidden: Bool, in scope: FolderScope = .all, maxHitsPerMeeting: Int = 5) -> [SearchResult] {
         let terms = query.split(whereSeparator: \.isWhitespace).map { Self.fold(String($0)) }.filter { !$0.isEmpty }
         guard !terms.isEmpty else { return [] }
@@ -371,6 +372,7 @@ public final class MeetingStore: @unchecked Sendable {
         }
         var results: [SearchResult] = []
         for m in meetings(in: scope, includeHidden: includeHidden) {
+            if Task.isCancelled { return [] }
             var hits: [Hit] = []
             if matches(m.title) { hits.append(Hit(place: .title, snippet: m.title)) }
             if let s = summary(id: m.id) {

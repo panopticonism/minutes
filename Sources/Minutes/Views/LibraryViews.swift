@@ -228,9 +228,29 @@ struct FolderNameSheet: View {
 
 // MARK: - Meetings column
 
+/// Says it's searching, but only when that takes long enough to wonder.
+private struct SearchingHint: View {
+    @State private var shown = false
+
+    var body: some View {
+        Text("Searching…")
+            .font(.system(size: 12))
+            .foregroundStyle(Palette.inkSecondary)
+            .opacity(shown ? 1 : 0)
+            .task {
+                try? await Task.sleep(for: .seconds(0.4))
+                shown = !Task.isCancelled
+            }
+    }
+}
+
 struct MeetingsColumn: View {
     @Environment(AppModel.self) private var model
     @Binding var query: String
+    @State private var found: Found?
+
+    private struct Search: Equatable { var query: String; var scope: FolderScope }
+    private struct Found { var search: Search; var results: [MeetingStore.SearchResult] }
 
     private var scope: FolderScope { model.scope ?? .all }
     private var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -239,8 +259,9 @@ struct MeetingsColumn: View {
         @Bindable var model = model
         List(selection: $model.selection) {
             if isSearching {
-                let results = model.store.search(query, includeHidden: true, in: scope, maxHitsPerMeeting: 1)
-                if results.isEmpty {
+                if results.isEmpty, found?.search != search {
+                    SearchingHint().id(query).selectionDisabled()
+                } else if results.isEmpty {
                     Text(scope == .all ? "No meetings mention “\(query)”." : "No meetings in \(model.title(of: scope)) mention “\(query)”.")
                         .font(.system(size: 12))
                         .foregroundStyle(Palette.inkSecondary)
@@ -248,7 +269,7 @@ struct MeetingsColumn: View {
                 }
                 ForEach(results, id: \.meeting.id) { r in
                     VStack(alignment: .leading, spacing: 3) {
-                        MeetingRow(meeting: r.meeting, showFolder: scope == .all)
+                        MeetingRow(meeting: model.meeting(id: r.meeting.id) ?? r.meeting, showFolder: scope == .all)
                         if let hit = r.hits.first, hit.place != .title {
                             Text(hit.snippet)
                                 .font(.system(size: 11))
@@ -290,6 +311,7 @@ struct MeetingsColumn: View {
         .scrollContentBackground(.hidden)
         .background(Palette.paperRaised)
         .navigationTitle(model.title(of: scope))
+        .task(id: search) { await keepSearching() }
         .onChange(of: model.scope) {
             // Keep the open meeting only if it's in the folder just chosen (a live recording always stays).
             if let id = model.selection, model.recording?.meeting.id != id,
@@ -309,6 +331,37 @@ struct MeetingsColumn: View {
                 Button("Move to Trash", role: .destructive) { model.trash(id) }
             }
         }
+    }
+
+    private var search: Search { Search(query: query, scope: scope) }
+
+    /// The latest results. Those of the words typed before stay until the new ones are in.
+    private var results: [MeetingStore.SearchResult] {
+        guard let found, found.search.scope == scope else { return [] }
+        return found.results.filter { model.meeting(id: $0.meeting.id) != nil } // not what was trashed since
+    }
+
+    /// Searches in the background once typing pauses, and again when meetings have changed (during a
+    /// recording that's all the time, so only every few seconds).
+    private func keepSearching() async {
+        guard isSearching else { found = nil; return }
+        let search = search, store = model.store
+        var searched: Int?
+        var pause = Duration.seconds(0.15)
+        while true {
+            try? await Task.sleep(for: pause)
+            guard !Task.isCancelled else { return }
+            pause = .seconds(3)
+            guard searched != model.revision else { continue }
+            searched = model.revision
+            let results = await Self.run(search, in: store)
+            guard !Task.isCancelled else { return }
+            found = Found(search: search, results: results)
+        }
+    }
+
+    @concurrent private static func run(_ search: Search, in store: MeetingStore) async -> [MeetingStore.SearchResult] {
+        store.search(search.query, includeHidden: true, in: search.scope, maxHitsPerMeeting: 1)
     }
 
     private var emptyText: String {
