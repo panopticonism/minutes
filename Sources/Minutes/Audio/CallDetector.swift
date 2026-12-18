@@ -12,6 +12,8 @@ final class CallDetector {
     struct Call: Equatable, Sendable {
         var bundleID: String
         var appName: String
+        /// A browser also plays things that aren't the call, so its sound says nothing about one going on.
+        var isBrowser: Bool { CallDetector.browsers.contains(appName) }
     }
 
     /// The call going on now, if any.
@@ -35,7 +37,7 @@ final class CallDetector {
     }
 
     private func poll() {
-        let change = CallPrefs.mode == .off ? tracker.reset() : tracker.observe(Self.callsUsingMicrophone().first)
+        let change = CallPrefs.mode == .off ? tracker.reset() : tracker.observe(Self.calls(kAudioProcessPropertyIsRunningInput), playing: Self.calls(kAudioProcessPropertyIsRunningOutput).filter { !$0.isBrowser })
         current = tracker.current
         switch change {
         case .started(let c)?: onStart?(c)
@@ -65,10 +67,13 @@ final class CallDetector {
         ("com.operasoftware.Opera", "Opera"),
     ]
 
-    static func callsUsingMicrophone() -> [Call] {
+    nonisolated static let browsers: Set<String> = ["Chrome", "Safari", "Arc", "Edge", "Firefox", "Brave", "Vivaldi", "Opera"]
+
+    /// Call apps that are taking input or playing sound right now (`direction`), by Core Audio's account.
+    static func calls(_ direction: AudioObjectPropertySelector) -> [Call] {
         let own = Bundle.main.bundleIdentifier ?? "local.minutes.app"
         return processObjects().compactMap { object -> Call? in
-            guard uint32(object, kAudioProcessPropertyIsRunningInput) == 1,
+            guard uint32(object, direction) == 1,
                   let id = string(object, kAudioProcessPropertyBundleID), !id.hasPrefix(own),
                   let app = knownApps.first(where: { id.hasPrefix($0.prefix) }) else { return nil }
             return Call(bundleID: app.prefix, appName: app.name)

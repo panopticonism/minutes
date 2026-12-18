@@ -335,7 +335,7 @@ private struct CallSettings: View {
             }
             Toggle("Stop recording when the call ends", isOn: $stopWhenCallEnds)
                 .disabled(mode == CallPrefs.Mode.off.rawValue)
-            Text("Minutes notices a call when Zoom, Teams, Webex, FaceTime, Slack, Discord, Skype or a browser (for Google Meet and others) starts using the microphone. It checks on this Mac only, and records nothing until you or this setting say so.")
+            Text("Minutes notices a call when Zoom, Teams, Webex, FaceTime, Slack, Discord, Skype or a browser (for Google Meet and others) starts using the microphone. It checks on this Mac only, and records nothing until you or this setting say so. It has to be open for this, if only in the menu bar: turn on Open Minutes at login in the General tab.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

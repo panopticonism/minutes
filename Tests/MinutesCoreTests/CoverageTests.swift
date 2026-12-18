@@ -249,6 +249,23 @@ private func isError(_ reply: [String: Any]) -> Bool { (reply["result"] as? [Str
         #expect(t.observe("teams") == .started("teams"))
     }
 
+    @Test func mutingInAnAppThatReleasesTheMicIsStillACall() {
+        var t = CallTracker<String>()
+        _ = t.observe(["zoom"]); _ = t.observe(["zoom"])
+        for _ in 0..<30 { #expect(t.observe([], playing: ["zoom"]) == nil) }
+        for _ in 0..<3 { #expect(t.observe([], playing: []) == nil) }
+        #expect(t.observe([], playing: []) == .ended("zoom"))
+    }
+
+    @Test func anotherAppOnTheMicDoesNotKeepACallGoing() {
+        var t = CallTracker<String>()
+        _ = t.observe(["zoom", "chrome"]); #expect(t.observe(["zoom", "chrome"]) == .started("zoom"))
+        for _ in 0..<3 { #expect(t.observe(["chrome"]) == nil) }
+        #expect(t.observe(["chrome"]) == .ended("zoom"))
+        // Sound alone never starts one.
+        #expect(t.observe([], playing: ["teams"]) == nil && t.observe([], playing: ["teams"]) == nil)
+    }
+
     @Test func switchingDetectionOffEndsTheCall() {
         var t = CallTracker<String>()
         _ = t.observe("zoom"); _ = t.observe("zoom")

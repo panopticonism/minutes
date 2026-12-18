@@ -22,10 +22,26 @@ enum CallPrompt {
     /// Says over whatever you're doing that part of the recording isn't working. Same card, so it needs no
     /// notification permission and the others on a shared screen don't see it.
     static func showTrouble(_ message: String, preview: Bool = false) {
-        present(TroubleCard(message: message, open: {
-            hide()
-            NSWorkspace.shared.open(Bundle.main.bundleURL)
-        }, dismiss: { hide() }), preview: preview)
+        present(NoticeCard(symbol: "exclamationmark.triangle.fill", title: "Part of this recording is missing",
+                           message: { _ in message }, primary: ("Open Minutes", {
+                               hide()
+                               NSWorkspace.shared.open(Bundle.main.bundleURL)
+                           }), secondary: ("Dismiss", { hide() })), preview: preview)
+    }
+
+    /// The call is over: counts down to stopping, with a way to keep going.
+    static func showEnding(appName: String, at end: Date, preview: Bool = false, stop: @escaping () -> Void, keep: @escaping () -> Void) {
+        present(NoticeCard(symbol: "phone.down.fill", title: "\(appName) call ended",
+                           message: { now in "Recording stops in \(max(0, Int(end.timeIntervalSince(now).rounded(.up)))) seconds." },
+                           primary: ("Stop Now", { hide(); stop() }), secondary: ("Keep Recording", { hide(); keep() })),
+                preview: preview)
+    }
+
+    /// Offered once: calls can only be noticed while Minutes is open.
+    static func showLoginOffer(preview: Bool = false, accept: @escaping () -> Void) {
+        present(NoticeCard(symbol: "phone.badge.waveform.fill", title: "Ask to record your next call?",
+                           message: { _ in "Minutes notices calls only while it's open. It can open at login and wait in the menu bar." },
+                           primary: ("Open at Login", { hide(); accept() }), secondary: ("Not Now", { hide() })), preview: preview)
     }
 
     private static func present(_ card: some View, preview: Bool) {
@@ -121,32 +137,38 @@ private struct CallCard: View {
     }
 }
 
-private struct TroubleCard: View {
-    let message: String
-    let open: () -> Void
-    let dismiss: () -> Void
+/// A short message with two buttons, in the call card's look.
+private struct NoticeCard: View {
+    let symbol: String
+    let title: String
+    /// The text at a moment, so a countdown can count.
+    let message: (Date) -> String
+    let primary: (title: String, run: () -> Void)
+    let secondary: (title: String, run: () -> Void)
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            Image(systemName: symbol)
                 .font(.system(size: 22))
                 .foregroundStyle(Palette.onCobalt)
                 .frame(width: 36, height: 36)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Part of this recording is missing")
+                    Text(title)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Palette.onCobalt)
-                    Text(message)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Palette.onCobaltSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    TimelineView(.periodic(from: .now, by: 0.5)) { time in
+                        Text(message(time.date))
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(Palette.onCobaltSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 HStack(spacing: 8) {
-                    Button("Open Minutes", action: open)
+                    Button(primary.title, action: primary.run)
                         .buttonStyle(CardButtonStyle(fill: Color(hex: 0xD93A1F)))
-                    Button("Dismiss", action: dismiss)
+                    Button(secondary.title, action: secondary.run)
                         .buttonStyle(CardButtonStyle(fill: Color.white.opacity(0.14)))
                 }
             }
@@ -156,7 +178,7 @@ private struct TroubleCard: View {
         .background(Palette.cobalt, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.12)))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Minutes: part of this recording is missing")
+        .accessibilityLabel("Minutes: \(title)")
     }
 }
 

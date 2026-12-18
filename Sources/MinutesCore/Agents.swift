@@ -158,8 +158,15 @@ public struct CallTracker<Call: Equatable>: Sendable where Call: Sendable {
         self.endAfter = endAfter
     }
 
-    /// Feed one poll's result (the call app using the mic, or nil). Returns a change when there is one.
-    public mutating func observe(_ found: Call?) -> Change? {
+    /// Feed one poll's result: the call apps using the mic, and those still playing sound. A call that's going
+    /// on only ends when its own app does neither, so muting in an app that then lets go of the mic doesn't
+    /// end it, and another app on the mic doesn't keep it going. Returns a change when there is one.
+    public mutating func observe(_ onMic: [Call], playing: [Call] = []) -> Change? {
+        if let current { return observe(onMic.contains(current) || playing.contains(current) ? current : nil) }
+        return observe(onMic.first { $0 == candidate } ?? onMic.first)
+    }
+
+    mutating func observe(_ found: Call?) -> Change? {
         if let found {
             missed = 0
             guard current == nil else { return nil }

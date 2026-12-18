@@ -91,7 +91,7 @@ final class AppModel {
                 Self.previewAck, object: nil, userInfo: nil, deliverImmediately: true)
         }
         let args = CommandLine.arguments
-        if let mode = ["--preview-upcoming", "--preview-call", "--preview-trouble"].first(where: args.contains) {
+        if let mode = ["--preview-upcoming", "--preview-call", "--preview-trouble", "--preview-ending", "--preview-login"].first(where: args.contains) {
             preview(mode)
         }
     }
@@ -104,6 +104,14 @@ final class AppModel {
     func preview(_ mode: String?) {
         if mode == "--preview-trouble" {
             CallPrompt.showTrouble("Your microphone stopped recording at 14:05:12. Minutes keeps trying. Check the input in Sound settings.", preview: true)
+            return
+        }
+        if mode == "--preview-ending" {
+            CallPrompt.showEnding(appName: "Zoom", at: Date().addingTimeInterval(Self.endingCountdown), preview: true, stop: {}, keep: {})
+            return
+        }
+        if mode == "--preview-login" {
+            CallPrompt.showLoginOffer(preview: true) {}
             return
         }
         let call = mode == "--preview-call"
@@ -128,7 +136,25 @@ final class AppModel {
 
     // MARK: Calls
 
+    /// The call a recording is about to stop for; the countdown card is up.
+    @ObservationIgnored private var ending: Task<Void, Never>?
+    /// A call that started while the previous recording was still being saved: asked about right after.
+    @ObservationIgnored private var callWaiting: CallDetector.Call?
+    /// The call a recording stopped for, while it counts down.
+    @ObservationIgnored private var endedCall: CallDetector.Call?
+
     private func callStarted(_ call: CallDetector.Call, preview: Bool = false) {
+        if let session = recording, !preview {
+            if session.phase == .finishing || session.phase == .done {
+                callWaiting = call
+            } else if ending != nil, endedCall == call {
+                cancelEnding() // the same call is back: it wasn't over
+                session.call = call
+            } else if session.call == nil, Date().timeIntervalSince(session.meeting.startedAt) < 5 * 60 {
+                session.call = call // recording was started first, then the call was joined
+            }
+            return
+        }
         guard recording == nil, !isStarting else { return }
         let event = eventNow
         switch preview ? .ask : CallPrefs.mode {
@@ -148,9 +174,45 @@ final class AppModel {
     }
 
     private func callEnded(_ call: CallDetector.Call) {
+        if callWaiting == call { callWaiting = nil }
+        guard let session = recording else {
+            CallPrompt.hide()
+            return
+        }
+        guard session.call == call, CallPrefs.stopWhenCallEnds, session.phase == .recording, ending == nil else { return }
+        // A moment to object: a call app restarting its audio can look like the end.
+        let end = Date().addingTimeInterval(Self.endingCountdown)
+        endedCall = call
+        session.call = nil
+        CallPrompt.showEnding(appName: call.appName, at: end,
+                              stop: { [weak self] in Task { await self?.stopRecording() } },
+                              keep: { [weak self] in self?.cancelEnding() })
+        ending = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.endingCountdown))
+            guard !Task.isCancelled, let self else { return }
+            self.ending = nil
+            await self.stopRecording()
+        }
+    }
+
+    private static let endingCountdown: TimeInterval = 15
+
+    private func cancelEnding() {
+        guard ending != nil else { return }
+        ending?.cancel()
+        ending = nil
+        endedCall = nil
         CallPrompt.hide()
-        guard let session = recording, session.call == call, CallPrefs.stopWhenCallEnds else { return }
-        Task { await stopRecording() }
+    }
+
+    /// Once, after the first recording: calls can only be noticed while Minutes is open.
+    private func offerLogin() {
+        let key = "offeredLoginForCalls"
+        guard CallPrefs.mode != .off, !LoginItem.isEnabled, !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        CallPrompt.showLoginOffer { [weak self] in
+            if let problem = LoginItem.set(true) { self?.errorMessage = problem }
+        }
     }
 
     func reload() {
@@ -288,7 +350,8 @@ final class AppModel {
             // Recording during a call: it can stop by itself when the call ends.
             session.call = calls.current
             CallPrompt.hide()
-            session.onTrouble = { message in
+            session.onTrouble = { [weak self] message in
+                guard self?.ending == nil else { return } // the countdown card is up
                 if let message { CallPrompt.showTrouble(message) } else { CallPrompt.hide() }
             }
             recording = session
@@ -321,6 +384,7 @@ final class AppModel {
             return
         }
         guard let session = recording else { return }
+        cancelEnding()
         CallPrompt.hide()
         await session.stop()
         recording = nil
@@ -331,6 +395,12 @@ final class AppModel {
            let audio = try? store.audioURL(for: session.meeting.id, speaker: .them),
            FileManager.default.fileExists(atPath: audio.path) {
             findSpeakers(session.meeting.id, quiet: true)
+        }
+        if let call = callWaiting {
+            callWaiting = nil
+            callStarted(call)
+        } else {
+            offerLogin()
         }
     }
 

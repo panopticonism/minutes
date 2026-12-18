@@ -15,7 +15,7 @@ enum Main {
         } else if let i = args.firstIndex(of: "--selftest-record") {
             let seconds = args.indices.contains(i + 1) ? Double(args[i + 1]) ?? 10 : 10
             SelfTest.run(seconds: seconds)
-        } else if let mode = ["--preview-upcoming", "--preview-call", "--preview-trouble"].first(where: args.contains),
+        } else if let mode = ["--preview-upcoming", "--preview-call", "--preview-trouble", "--preview-ending", "--preview-login"].first(where: args.contains),
                   ProcessInfo.processInfo.environment["MINUTES_DATA_DIR"] == nil,
                   NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
                       .contains(where: { $0.processIdentifier != getpid() }) {
