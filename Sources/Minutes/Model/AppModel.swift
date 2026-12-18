@@ -26,6 +26,7 @@ final class AppModel {
     var curtainDrawn = false
     /// The ⌘K box for jumping to a meeting, folder or chat.
     var showingQuickOpen = false
+    var showingHelp = false
     /// Bumped when a meeting's files change underneath an open view (e.g. Claude saved a summary).
     private(set) var revision = 0
 

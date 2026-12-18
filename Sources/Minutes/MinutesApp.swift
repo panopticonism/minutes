@@ -72,7 +72,7 @@ struct MinutesApp: App {
                 AskCommand(model: model)
                 Button("Go To") { model.showingQuickOpen = true }
                     .keyboardShortcut("k", modifiers: .command)
-                    .disabled(model.curtainDrawn)
+                    .disabled(model.curtainDrawn || model.showingHelp)
             }
             // The app menu's Settings item, without the system's "…".
             CommandGroup(replacing: .appSettings) {
@@ -80,6 +80,7 @@ struct MinutesApp: App {
                     .keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(replacing: .help) {
+                HelpCommand(model: model)
                 Button("Show Log in Finder") { Log.show() }
             }
             CommandGroup(after: .sidebar) {

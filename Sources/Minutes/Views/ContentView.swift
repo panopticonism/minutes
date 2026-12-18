@@ -53,6 +53,7 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $model.showingQuickOpen) { QuickOpenView() }
+        .sheet(isPresented: $model.showingHelp) { HelpSheet() }
         .alert("Minutes", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("OK") { model.errorMessage = nil }
         } message: {

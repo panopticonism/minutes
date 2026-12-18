@@ -14,19 +14,31 @@ struct FoldersColumn: View {
                 .environment(\.colorScheme, .dark) // white text and selection on the cobalt ground
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Button {
-                naming = FolderNaming(folderID: nil, name: "")
-            } label: {
-                Label("New Folder", systemImage: "folder.badge.plus")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Palette.onCobalt)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+            HStack(spacing: 8) {
+                Button {
+                    naming = FolderNaming(folderID: nil, name: "")
+                } label: {
+                    Label("New Folder", systemImage: "folder.badge.plus")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Palette.onCobalt)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .help("Make a folder to group meetings by type")
+                Button { model.showingHelp = true } label: {
+                    Image(systemName: "questionmark.circle")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Palette.onCobalt)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .help("Shortcuts and tips (⌘?)")
+                .accessibilityLabel("Shortcuts and Tips")
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
-            .help("Make a folder to group meetings by type")
+            .padding(.leading, 18)
+            .padding(.trailing, 12)
+            .padding(.vertical, 6)
         }
         .sheet(item: $naming) { FolderNameSheet(naming: $0) }
     }

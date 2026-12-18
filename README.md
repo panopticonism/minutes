@@ -21,7 +21,7 @@ Needs macOS 26 or later on Apple silicon.
 
 ## Use
 
-Press **Record**, type notes while the transcript fills in, and press **Stop**. "Me" is you; "Them" is everyone else.
+Press **Record**, type notes while the transcript fills in, and press **Stop**. "Me" is you; "Them" is everyone else. The **?** at the bottom of the sidebar shows the shortcuts and a few tips.
 
 - **Calls:** when a call starts, Minutes offers to record it, and can stop when the call ends. It can also name meetings from your calendar.
 - **Transcript:** click a speaker to rename them, the pencil to correct words, and a time to play from there.
