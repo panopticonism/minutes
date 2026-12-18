@@ -20,6 +20,8 @@ final class CallDetector {
     private(set) var current: Call?
     @ObservationIgnored var onStart: ((Call) -> Void)?
     @ObservationIgnored var onEnd: ((Call) -> Void)?
+    /// Detection was switched off during a call.
+    @ObservationIgnored var onOff: (() -> Void)?
 
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var tracker = CallTracker<Call>()
@@ -37,7 +39,14 @@ final class CallDetector {
     }
 
     private func poll() {
-        let change = CallPrefs.mode == .off ? tracker.reset() : tracker.observe(Self.calls(kAudioProcessPropertyIsRunningInput), playing: Self.calls(kAudioProcessPropertyIsRunningOutput).filter { !$0.isBrowser })
+        guard CallPrefs.mode != .off else {
+            guard current != nil else { return tracker.reset() }
+            tracker.reset()
+            current = nil
+            onOff?()
+            return
+        }
+        let change = tracker.observe(Self.calls(kAudioProcessPropertyIsRunningInput), playing: Self.calls(kAudioProcessPropertyIsRunningOutput).filter { !$0.isBrowser })
         current = tracker.current
         switch change {
         case .started(let c)?: onStart?(c)

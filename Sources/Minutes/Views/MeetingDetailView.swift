@@ -23,8 +23,6 @@ struct MeetingDetailView: View {
     @State private var loaded = false
     @State private var confirmTrash = false
     @State private var confirmTranscribe = false
-    @State private var notesSave: Task<Void, Never>?
-    @State private var notesSaved = true
     @State private var player: MeetingPlayer?
     @State private var jump: TranscriptJump?
 
@@ -55,7 +53,7 @@ struct MeetingDetailView: View {
                     .padding(.horizontal, 22)
                     .padding(.top, 12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .onChange(of: notes) { saveNotesSoon() }
+                    .onChange(of: notes) { if loaded { model.notes.type(notes, meetingID) } }
             case .transcript:
                 TranscriptList(segments: segments, live: [:],
                                emptyMessage: canTranscribe ? "There's saved audio for this meeting. Make a transcript from it, on this Mac."
@@ -80,7 +78,11 @@ struct MeetingDetailView: View {
         } message: {
             Text("A new transcript is made from the saved audio. Changes you made to this one, such as fixed words and speakers, are lost.")
         }
-        .onDisappear { flushNotes(); player?.stop() }
+        .onDisappear {
+            model.notes.flush()
+            if meeting != nil { saveTitle() } // typed, but Return wasn't pressed
+            player?.stop()
+        }
         .confirmationDialog("Move “\(title)” to the Trash?", isPresented: $confirmTrash) {
             Button("Move to Trash", role: .destructive) { model.trash(meetingID) }
         } message: {
@@ -261,7 +263,7 @@ struct MeetingDetailView: View {
         loaded = true
         title = meeting?.title ?? ""
         storedTitle = title
-        notes = model.store.notes(id: meetingID)
+        notes = model.notes.notes(meetingID)
         segments = model.store.transcript(id: meetingID)
         summary = model.store.summary(id: meetingID)
         chapters = model.store.chapters(id: meetingID)
@@ -304,7 +306,11 @@ struct MeetingDetailView: View {
     }
 
     private var notesStatus: String {
-        notes.isEmpty ? "Saved as you type" : (notesSaved ? "Saved" : "Saving…")
+        switch model.notes.status(meetingID) {
+        case .saved: notes.isEmpty ? "Saved as you type" : "Saved"
+        case .saving: "Saving…"
+        case .failed: "Not saved"
+        }
     }
 
     private var canTranscribe: Bool {
@@ -356,9 +362,10 @@ struct MeetingDetailView: View {
             model.errorMessage = "Add words and names in Settings → Recording first."
             return
         }
+        let isWord = SpellCheck.checker(meeting?.locale ?? RecordingPrefs.current().locale.identifier)
         var changed = 0
         for i in segments.indices {
-            let fixed = vocabulary.correct(segments[i].text, isWord: SpellCheck.isWord)
+            let fixed = vocabulary.correct(segments[i].text, isWord: isWord)
             if fixed != segments[i].text { segments[i].text = fixed; changed += 1 }
         }
         if changed > 0 { saveTranscript() }
@@ -367,23 +374,6 @@ struct MeetingDetailView: View {
 
     private func saveTranscript() {
         do { try model.store.saveTranscript(segments, id: meetingID) } catch { model.fail(nil, error, logged: "Couldn't save the transcript") }
-    }
-
-    private func saveNotesSoon() {
-        notesSaved = false
-        notesSave?.cancel()
-        notesSave = Task {
-            try? await Task.sleep(for: .seconds(0.8))
-            guard !Task.isCancelled else { return }
-            flushNotes()
-        }
-    }
-
-    private func flushNotes() {
-        notesSave?.cancel()
-        guard loaded, notes != model.store.notes(id: meetingID) else { notesSaved = true; return }
-        try? model.store.saveNotes(notes, id: meetingID)
-        notesSaved = true
     }
 
     private func copyAll() {

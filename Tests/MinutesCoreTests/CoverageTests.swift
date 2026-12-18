@@ -266,12 +266,12 @@ private func isError(_ reply: [String: Any]) -> Bool { (reply["result"] as? [Str
         #expect(t.observe([], playing: ["teams"]) == nil && t.observe([], playing: ["teams"]) == nil)
     }
 
-    @Test func switchingDetectionOffEndsTheCall() {
+    @Test func switchingDetectionOffForgetsTheCall() {
         var t = CallTracker<String>()
         _ = t.observe("zoom"); _ = t.observe("zoom")
-        #expect(t.reset() == .ended("zoom"))
+        t.reset()
         #expect(t.current == nil)
-        #expect(t.reset() == nil)
+        for _ in 0..<10 { #expect(t.observe(nil) == nil) } // so it's never reported as ended
     }
 }
 

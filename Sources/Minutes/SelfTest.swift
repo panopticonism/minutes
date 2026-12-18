@@ -8,10 +8,10 @@ import MinutesCore
 /// Set MINUTES_DATA_DIR to keep test meetings out of the real library.
 enum SelfTest {
     /// What `--play` gives; also works for a recording started in the window.
-    static var playing: [Speaker: URL]? {
+    static var playing: [Speaker: any AudioInput]? {
         guard let i = CommandLine.arguments.firstIndex(of: "--play"), CommandLine.arguments.indices.contains(i + 1) else { return nil }
         let folder = URL(fileURLWithPath: CommandLine.arguments[i + 1])
-        return [.me: folder.appendingPathComponent("me.wav"), .them: folder.appendingPathComponent("them.wav")]
+        return [.me: FilePlayer(folder.appendingPathComponent("me.wav")), .them: FilePlayer(folder.appendingPathComponent("them.wav"))]
     }
 
     /// `Minutes --selftest-chapters <meeting id>`: makes that meeting's chapters, prints them, saves nothing.
@@ -100,7 +100,7 @@ enum SelfTest {
 }
 
 /// Plays a file into a recording as if it came in live, then silence. Stopping and starting goes on where it was.
-final class FilePlayer {
+final class FilePlayer: AudioInput {
     private let file: AVAudioFile?
     private var timer: DispatchSourceTimer?
 

@@ -134,11 +134,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Quitting mid-meeting finishes the transcript and saves before the app goes away.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model, model.isRecording else { return .terminateNow }
+        guard let model else { return .terminateNow }
+        if !model.notes.flush(), !quitWithoutNotes() { return .terminateCancel }
+        guard model.isRecording else { return .terminateNow }
         Task { @MainActor in
             sender.reply(toApplicationShouldTerminate: await model.finishBeforeQuitting())
         }
         return .terminateLater
+    }
+
+    private func quitWithoutNotes() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Your latest notes couldn't be saved"
+        alert.informativeText = "If the disk is full, make some room. Minutes keeps trying while it's open."
+        alert.addButton(withTitle: "Keep Minutes Open")
+        alert.addButton(withTitle: "Quit and Lose Them").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
     }
 }
 

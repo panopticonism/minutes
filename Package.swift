@@ -26,5 +26,7 @@ let package = Package(
         .executableTarget(name: "minutes-mcp", dependencies: ["MinutesCore"], swiftSettings: v5),
         .testTarget(name: "MinutesCoreTests", dependencies: ["MinutesCore"], swiftSettings: v5),
         .testTarget(name: "MinutesAudioTests", dependencies: ["MinutesAudio"], swiftSettings: v5),
+        // Recording, saving notes and running agents, with stand-ins for the microphone and the speech model.
+        .testTarget(name: "MinutesTests", dependencies: ["Minutes", "MinutesCore", "MinutesAudio"], swiftSettings: v5),
     ]
 )

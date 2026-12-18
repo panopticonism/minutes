@@ -32,7 +32,7 @@ final class SourcePipeline: @unchecked Sendable {
     /// Audio nobody transcribed, because no transcriber was running for too long. Safe from any thread.
     var untranscribed: TimeInterval { queue.sync { feed.lost } }
 
-    init(speaker: Speaker, meetingStart: Date, transcriber: LiveTranscriber, audioURL: URL?) {
+    init(speaker: Speaker, meetingStart: Date, transcriber: any Transcriber, audioURL: URL?) {
         self.speaker = speaker
         self.meetingStart = meetingStart
         feed = SpeechFeed(sink: transcriber)
@@ -47,7 +47,7 @@ final class SourcePipeline: @unchecked Sendable {
             if firstSound == nil {
                 let start = max(0, arrived.timeIntervalSince(meetingStart) - pausedFor)
                 firstSound = start
-                feed.withSink { ($0 as? LiveTranscriber)?.timeOffset = start }
+                feed.withSink { ($0 as? any Transcriber)?.timeOffset = start }
             }
             lastArrival = arrived
             for steady in track.add(buffer, arrived: arrived) {
@@ -89,7 +89,7 @@ final class SourcePipeline: @unchecked Sendable {
     func disconnectTranscriber() { queue.async { [self] in feed.disconnect() } }
 
     /// Goes on with another transcriber, from the first audio that isn't text yet.
-    func connect(_ transcriber: LiveTranscriber, replay: Bool) {
+    func connect(_ transcriber: any Transcriber, replay: Bool) {
         queue.sync {
             // Its clock has to be right before it gets any audio.
             let start = (firstSound ?? 0) + feed.nextStart(replay: replay)

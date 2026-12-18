@@ -20,7 +20,7 @@ struct RecordingView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     PaneTitle("Your notes")
                     NotesEditor(text: $session.notes, placeholder: "Type notes while you talk",
-                                focusOnAppear: false, compact: true, status: "Saved")
+                                focusOnAppear: false, compact: true, status: session.savingFails ? "Not saved" : session.notesSaved ? "Saved" : "Saving…")
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 14)
@@ -74,7 +74,7 @@ struct RecordingView: View {
                     ProgressView().controlSize(.small)
                     Text("Finishing the transcript…")
                 case .done:
-                    Text("Saved")
+                    Text(session.isUnsaved ? "Not saved yet" : "Saved")
                 }
                 Spacer(minLength: 12)
                 Label("Transcribed on this Mac", systemImage: "lock")

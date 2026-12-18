@@ -4,10 +4,23 @@ import MinutesAudio
 import MinutesCore
 import Speech
 
+/// What a recording needs of a transcriber, so tests can stand in for the speech model.
+protocol Transcriber: SpeechSink, Sendable {
+    var timeOffset: TimeInterval { get set }
+    var onVolatile: ((String) -> Void)? { get set }
+    var onFinal: ((Segment) -> Void)? { get set }
+    var onSettled: ((TimeInterval) -> Void)? { get set }
+    var onError: ((Error) -> Void)? { get set }
+    func start() async throws
+    func finish() async -> Bool
+    func cancel() async
+}
+
+
 /// Streams audio into Apple's on-device SpeechAnalyzer and reports partial ("volatile") and final text.
 /// Recognition runs entirely on the Mac; the only network use is macOS downloading the speech model once.
 /// One that failed can't go on: another takes its place (see `SpeechFeed`).
-final class LiveTranscriber: SpeechSink, @unchecked Sendable {
+final class LiveTranscriber: Transcriber, @unchecked Sendable {
     let speaker: Speaker
     /// Seconds between the meeting start and the first buffer this transcriber received.
     var timeOffset: TimeInterval = 0
@@ -119,7 +132,7 @@ final class LiveTranscriber: SpeechSink, @unchecked Sendable {
     /// Ends the input and waits until every last word is final. Never holds up a stop: one that got no audio
     /// is cancelled outright (finalizing one with no input doesn't return), and finalizing is time-limited.
     /// Returns whether everything became text.
-    func finish(timeout: Duration = .seconds(20)) async -> Bool {
+    func finish() async -> Bool {
         let (hadAudio, hadFailed) = state.withLock { (hasAudio, failed) }
         guard hadAudio, !hadFailed else {
             _ = await withDeadline(.seconds(3)) { await self.cancel() }
@@ -127,7 +140,7 @@ final class LiveTranscriber: SpeechSink, @unchecked Sendable {
         }
         inputContinuation.finish()
         let (analyzer, results) = (analyzer, resultsTask)
-        let finished = await withDeadline(timeout) { () -> Bool in
+        let finished = await withDeadline(.seconds(20)) { () -> Bool in
             do { try await analyzer.finalizeAndFinishThroughEndOfInput() }
             catch {
                 Log.problem(.transcript, "finishing the transcript", error)

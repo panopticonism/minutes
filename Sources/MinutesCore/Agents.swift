@@ -215,11 +215,8 @@ public struct CallTracker<Call: Equatable>: Sendable where Call: Sendable {
         return .ended(c)
     }
 
-    /// Ends the current call at once (detection was switched off).
-    public mutating func reset() -> Change? {
-        defer { self = CallTracker(startAfter: startAfter, endAfter: endAfter) }
-        return current.map { .ended($0) }
-    }
+    /// Detection was switched off. Not the same as a call ending, which can stop a recording.
+    public mutating func reset() { self = CallTracker(startAfter: startAfter, endAfter: endAfter) }
 }
 
 func jsonObject(_ line: String) -> [String: Any]? {

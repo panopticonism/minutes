@@ -23,10 +23,21 @@ struct RecordingPrefs {
 /// Whether a word is spelled right, per the Mac's dictionary (including words the user taught it).
 @MainActor
 enum SpellCheck {
-    static func isWord(_ w: String) -> Bool {
-        let range = NSSpellChecker.shared.checkSpelling(of: w, startingAt: 0, language: "en", wrap: false,
-                                                        inSpellDocumentWithTag: 0, wordCount: nil)
-        return range.location == NSNotFound
+    /// For a meeting in this language. Without a dictionary for it, every word counts as right, so none is
+    /// taken for a misheard name.
+    static func checker(_ localeID: String) -> (String) -> Bool {
+        guard let language = language(for: localeID, available: NSSpellChecker.shared.availableLanguages) else { return { _ in true } }
+        return { w in
+            NSSpellChecker.shared.checkSpelling(of: w, startingAt: 0, language: language, wrap: false,
+                                                inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+        }
+    }
+
+    /// The dictionary to use: the language itself, or else any variant of it ("pt_BR" for Portuguese).
+    nonisolated static func language(for localeID: String, available: [String]) -> String? {
+        guard let code = Locale(identifier: localeID).language.languageCode?.identifier else { return nil }
+        // Norwegian is "no" to the speech model and "nb" to the spell checker.
+        return [code, code == "no" ? "nb" : code].first(where: available.contains) ?? available.first { $0.hasPrefix(code + "_") }
     }
 }
 
@@ -49,6 +60,26 @@ enum Prefs {
     static var defaultLocale: Locale {
         let current = Locale.current
         return current.language.languageCode == "en" ? current : Locale(identifier: "en-US")
+    }
+}
+
+/// Sound for a recording from somewhere else than the microphone and the Mac.
+protocol AudioInput: AnyObject {
+    func start(_ onBuffer: @escaping (AVAudioPCMBuffer) -> Void)
+    func stop()
+}
+
+/// What a recording is made with. Tests put in their own.
+struct RecordingParts {
+    /// Instead of the microphone and the Mac's audio.
+    var inputs: [Speaker: any AudioInput]?
+    /// Gets the speech model ready; returns the language it will use.
+    var prepare: (Locale) async throws -> Locale
+    var transcriber: (Speaker, Locale) -> any Transcriber
+
+    static var real: RecordingParts {
+        RecordingParts(inputs: SelfTest.playing, prepare: { try await LiveTranscriber.prepare(locale: $0) },
+                       transcriber: { LiveTranscriber(speaker: $0, locale: $1) })
     }
 }
 
@@ -88,13 +119,14 @@ final class RecordingSession {
     private(set) var activeSources: Set<Speaker> = []
     /// Paused: the microphone and computer audio are switched off (not just ignored) until resumed.
     private(set) var isPaused = false
-    var notes: String = "" { didSet { scheduleSave(notes: true) } }
+    var notes: String = "" { didSet { notesSaved = false; scheduleSave(notes: true) } }
+    private(set) var notesSaved = true
+    /// Saving doesn't work right now (a full disk); it's tried again and again.
+    private(set) var savingFails = false
     /// The call this recording is of, when one was going on as it started.
     @ObservationIgnored var call: CallDetector.Call?
 
-    /// For the self-test: these files instead of the microphone and the Mac's audio.
-    @ObservationIgnored private let playing = SelfTest.playing
-    @ObservationIgnored private var players: [Speaker: FilePlayer] = [:]
+    @ObservationIgnored private let parts: RecordingParts
 
     @ObservationIgnored private let store: MeetingStore
     @ObservationIgnored private var mic: MicCapture?
@@ -126,7 +158,7 @@ final class RecordingSession {
     @ObservationIgnored private var ongoing: [String: Ongoing] = [:]
     /// What goes in meeting.json at the end, until it's saved.
     @ObservationIgnored private var ending: Ending?
-    @ObservationIgnored private var transcribers: [Speaker: LiveTranscriber] = [:]
+    @ObservationIgnored private var transcribers: [Speaker: any Transcriber] = [:]
     @ObservationIgnored private var restarts: [Speaker: Task<Void, Never>] = [:]
     @ObservationIgnored private var failures: [Speaker: [Date]] = [:]
 
@@ -134,8 +166,9 @@ final class RecordingSession {
     private struct Ongoing { var now: String; var afterwards: String }
     private struct Ending { var at: Date; var offsets: [String: TimeInterval]; var paused: TimeInterval }
 
-    init(store: MeetingStore, meeting: Meeting) {
+    init(store: MeetingStore, meeting: Meeting, parts: RecordingParts = .real) {
         self.store = store
+        self.parts = parts
         self.meeting = meeting
         lock = store.recordingLock(for: meeting.id)
     }
@@ -180,12 +213,12 @@ final class RecordingSession {
     func start(prefs: RecordingPrefs) async throws {
         // Ask for access first: macOS waits for the user's answer, which mustn't count as meeting time.
         phase = .preparing("Checking access…")
-        if playing == nil {
+        if parts.inputs == nil {
             _ = await AVAudioApplication.requestRecordPermission()
             _ = await SystemAudioPermission.request()
         }
         phase = .preparing("Loading the on-device speech model…")
-        let locale = try await LiveTranscriber.prepare(locale: prefs.locale)
+        let locale = try await parts.prepare(prefs.locale)
         // The meeting's clock starts now, just before audio does, so its length and timestamps leave out
         // permission prompts and model loading.
         meeting = try store.updateMeeting(id: meeting.id) {
@@ -235,11 +268,10 @@ final class RecordingSession {
     }
 
     private func startCaptures(_ prefs: RecordingPrefs) async {
-        if let playing {
-            for (speaker, url) in playing {
+        if let inputs = parts.inputs {
+            for (speaker, input) in inputs {
                 guard let pipeline = pipelines[speaker] else { continue }
-                players[speaker] = players[speaker] ?? FilePlayer(url)
-                players[speaker]?.start { pipeline.ingest($0) }
+                input.start { pipeline.ingest($0) }
                 activeSources.insert(speaker)
             }
             return
@@ -350,10 +382,11 @@ final class RecordingSession {
 
     // MARK: Transcription that fails
 
-    @ObservationIgnored private var locale = Locale(identifier: "en-US")
+    @ObservationIgnored private var locale = Locale(identifier: "en-US") { didSet { isWord = SpellCheck.checker(locale.identifier) } }
+    @ObservationIgnored private var isWord: ((String) -> Bool)?
 
-    private func makeTranscriber(_ speaker: Speaker, locale: Locale) -> LiveTranscriber {
-        let transcriber = LiveTranscriber(speaker: speaker, locale: locale)
+    private func makeTranscriber(_ speaker: Speaker, locale: Locale) -> any Transcriber {
+        let transcriber = parts.transcriber(speaker, locale)
         transcriber.onVolatile = { [weak self, weak transcriber] text in
             DispatchQueue.main.async { if let self, self.transcribers[speaker] === transcriber { self.volatile[speaker] = text } }
         }
@@ -436,6 +469,7 @@ final class RecordingSession {
     }
 
     private func savingFailed(_ error: Error) {
+        savingFails = true
         transcriptDirty = true // so that it's tried again, which also tells when saving works again
         setOngoing("saving", Ongoing(now: "The transcript and notes can't be saved right now: \(error.localizedDescription) Minutes keeps trying.",
                                      afterwards: "The transcript and notes couldn't be saved."),
@@ -445,7 +479,7 @@ final class RecordingSession {
     /// Follows the user to another microphone or output (headphones plugged in, a Bluetooth headset chosen):
     /// a side whose device changed or stopped is set up again on the current one.
     private func followDevices() {
-        guard phase == .recording, !isPaused, playing == nil, let prefs else { return }
+        guard phase == .recording, !isPaused, parts.inputs == nil, let prefs else { return }
         func due(_ speaker: Speaker) -> Bool { troubles[speaker].map { $0.retry <= Date() } ?? true }
         // Turning a headset's microphone on can itself stop the capture; if that repeats, leave it longer to settle.
         micRestarts.removeAll { Date().timeIntervalSince($0) > 20 }
@@ -490,7 +524,7 @@ final class RecordingSession {
         mic = nil
         system?.stop()
         system = nil
-        for player in players.values { player.stop() }
+        for input in (parts.inputs ?? [:]).values { input.stop() }
         closeStopMessages(until: Self.clock(Date()))
         for pipeline in pipelines.values { pipeline.pause(at: now) }
         levels = [:]
@@ -533,7 +567,7 @@ final class RecordingSession {
         timer?.invalidate()
         mic?.stop()
         system?.stop()
-        for player in players.values { player.stop() }
+        for input in (parts.inputs ?? [:]).values { input.stop() }
         for restart in restarts.values { restart.cancel() }
         closeStopMessages(until: "the end")
         for pipeline in pipelines.values { await pipeline.closeAudio() }
@@ -723,7 +757,7 @@ final class RecordingSession {
     private func add(_ segment: Segment) {
         var segment = segment
         if let vocabulary = prefs?.vocabulary.adding(meeting.attendees), !vocabulary.isEmpty {
-            segment.text = vocabulary.correct(segment.text, isWord: SpellCheck.isWord)
+            segment.text = vocabulary.correct(segment.text, isWord: isWord ?? SpellCheck.checker(locale.identifier))
         }
         guard phase != .done else { return } // too late: the user may be editing the transcript by now
         TranscriptMerge.insert(segment, into: &segments, echoes: &echoes)
@@ -749,12 +783,14 @@ final class RecordingSession {
             if notes {
                 try store.saveNotes(self.notes, id: meeting.id)
                 notesDirty = false
+                notesSaved = true
             }
             if transcript {
                 try store.saveTranscript(segments, id: meeting.id)
                 try store.saveEchoes(echoes, id: meeting.id)
                 transcriptDirty = false
             }
+            savingFails = false
             setOngoing("saving", nil)
         } catch { savingFailed(error) }
     }

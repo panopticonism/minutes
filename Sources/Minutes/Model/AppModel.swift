@@ -8,6 +8,7 @@ final class AppModel {
     let store: MeetingStore
     /// Chats shown under Ask in the sidebar.
     let chat: ChatModel
+    let notes: NotesSaver
     private(set) var meetings: [Meeting] = []
     private(set) var folders: [MeetingFolder] = []
     /// The folders column: which meetings the middle column shows, and where new recordings are filed.
@@ -74,6 +75,7 @@ final class AppModel {
         let store = MeetingStore()
         self.store = store
         self.chat = ChatModel(store: store)
+        self.notes = NotesSaver(store: store)
         try? store.ensureDirectories()
         claudeAccess = store.loadSettings().claudeAccess
         store.backUpFolders()
@@ -85,6 +87,9 @@ final class AppModel {
         watcher = DirectoryWatcher(url: store.meetingsDir) { [weak self] in
             Task { @MainActor in self?.externalChange() }
         }
+        notes.onFailure = { [weak self] error in
+            self?.fail("Your notes can't be saved right now. Minutes keeps trying, so leave it open", error, logged: "Couldn't save notes")
+        }
         calls.onStart = { [weak self] call in
             Log.write(.calls, "\(call.appName) call started")
             self?.callStarted(call)
@@ -92,6 +97,12 @@ final class AppModel {
         calls.onEnd = { [weak self] call in
             Log.write(.calls, "\(call.appName) call ended")
             self?.callEnded(call)
+        }
+        calls.onOff = { [weak self] in
+            Log.write(.calls, "detection switched off during a call")
+            self?.callWaiting = nil
+            self?.cancelEnding()
+            if self?.recording == nil { CallPrompt.hide() }
         }
         calls.start()
         GlobalKeys.update(model: self)
@@ -403,6 +414,8 @@ final class AppModel {
                 if stopRequested {
                     isStarting = false
                     await stopRecording()
+                } else if let call = session.call, calls.current != call, CallPrefs.mode != .off {
+                    callEnded(call) // while the speech model was loading
                 }
             } catch {
                 recording = nil
@@ -676,7 +689,7 @@ final class AppModel {
                 let vocabulary = prefs.vocabulary.adding(meeting.attendees)
                 if !vocabulary.isEmpty {
                     for i in result.segments.indices {
-                        result.segments[i].text = vocabulary.correct(result.segments[i].text, isWord: SpellCheck.isWord)
+                        result.segments[i].text = vocabulary.correct(result.segments[i].text, isWord: SpellCheck.checker(meeting.locale ?? prefs.locale.identifier))
                     }
                 }
                 for (speaker, url) in result.repaired { try store.replaceAudio(for: id, speaker: speaker, with: url) }
@@ -760,7 +773,9 @@ final class AppModel {
     func trash(_ id: String) {
         guard recording?.meeting.id != id else { return }
         do {
+            notes.flush()
             try store.trash(id: id)
+            notes.forget(id)
             if selection == id { selection = nil }
             reload()
         } catch {
