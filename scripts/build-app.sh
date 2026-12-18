@@ -25,6 +25,13 @@ cp "$BIN/minutes-mcp" "$STAGE/Contents/MacOS/minutes-mcp"
 ./scripts/fetch-models.sh
 ditto Models/speaker-diarization "$STAGE/Contents/Resources/SpeakerModels"
 rm -f "$STAGE/Contents/Resources/SpeakerModels"/.complete-*
+# The licenses of what's built in. A missing one stops the build, as they have to ship with the app.
+LIBRARY=.build/checkouts/FluidAudio
+mkdir "$STAGE/Contents/Resources/Licenses"
+cp LICENSE "$STAGE/Contents/Resources/Licenses/Minutes.txt"
+cp "$LIBRARY/LICENSE" "$STAGE/Contents/Resources/Licenses/FluidAudio.txt"
+cp "$LIBRARY/ThirdPartyLicenses/fastcluster-LICENSE.md" "$STAGE/Contents/Resources/Licenses/fastcluster.txt"
+cp "$LIBRARY/ThirdPartyLicenses/vbx-LICENSE.md" "$STAGE/Contents/Resources/Licenses/VBx.txt"
 # Accent colour (cobalt), so system-drawn selection and controls match the app.
 xcrun actool Resources/Assets.xcassets --compile "$STAGE/Contents/Resources" \
   --platform macosx --minimum-deployment-target 26.0 --output-format human-readable-text >/dev/null
