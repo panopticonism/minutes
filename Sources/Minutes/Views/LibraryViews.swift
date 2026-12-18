@@ -254,6 +254,8 @@ struct MeetingsColumn: View {
                             MeetingRow(meeting: m, showFolder: scope == .all)
                                 .tag(m.id)
                                 .draggable(m.id)
+                                // Dividers go between a day's meetings, not after the last one.
+                                .listRowSeparator(m.id == group.meetings.last?.id ? .hidden : .automatic, edges: .bottom)
                         }
                     } header: {
                         Text(group.title)
