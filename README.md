@@ -1,8 +1,12 @@
 # Minutes
 
-A privacy-first meeting recorder for macOS. It records your microphone and your Mac's audio, transcribes both live on the Mac, and keeps your own notes next to the transcript. Ask questions about your meetings in the app, or from any AI app that speaks MCP.
+A private meeting recorder for macOS. It records your microphone and everything your Mac plays, and transcribes both on your Mac, with your own notes beside the transcript. An AI you choose can answer questions about your meetings later.
 
 ![Minutes showing a meeting's transcript, with chapters, named speakers and playback. The meetings are made up.](docs/screenshot.png)
+
+## Why
+
+Many meeting recorders send a bot into the call and upload the audio. Minutes does neither: after a meeting you can find what was said and decided, and nothing had to leave your Mac to make that possible.
 
 ## Privacy
 
@@ -15,7 +19,7 @@ A privacy-first meeting recorder for macOS. It records your microphone and your 
 
 Needs macOS 26 or later on Apple silicon.
 
-1. Download `Minutes.zip` from the **Releases** page, unzip it and drag **Minutes.app** into Applications.
+1. Download `Minutes.zip` from [Releases](https://github.com/panopticonism/minutes/releases), unzip it and drag **Minutes.app** into Applications.
 2. Open it. macOS refuses the first time, because the app isn't signed with an Apple developer account: click **Open Anyway** in **System Settings → Privacy & Security**.
 3. Allow the microphone and **System Audio Recording Only** when Minutes asks.
 
@@ -46,10 +50,19 @@ Press **⌘J** and pick an engine under the question box:
 Minutes includes a local MCP server. *Settings → AI → Connect other apps* has the setup for each app, for example:
 
 ```bash
-claude mcp add --scope user minutes -- "$HOME/Applications/Minutes.app/Contents/MacOS/minutes-mcp"
+claude mcp add --scope user minutes -- "/Applications/Minutes.app/Contents/MacOS/minutes-mcp"
 ```
 
 AI apps can list, search and read meetings, save a summary and rename a meeting. They can't delete anything or change transcripts and notes.
+
+## How it's built
+
+A native SwiftUI app, using Apple's on-device speech model. A few decisions shaped it:
+
+- **You and the call are recorded as two separate tracks.** The other side is your Mac's audio, taken with a Core Audio process tap rather than a bot or a screen recording, so your words and theirs are kept apart from the start.
+- **Echoes are told apart by timing.** On speakers, the microphone also hears the other side. A repeated word only counts as an echo if it was said at that very moment, so a reply like "Yes, we can" isn't lost.
+- **Changing headphones doesn't shift the transcript.** Each track is kept at one steady rate, with silence where a switch left a gap, so playback and text stay in step.
+- **Minutes has no AI service of its own.** It runs the agent you already use, or a model on your Mac, and the MCP server it gives them opens no network connections.
 
 ## Build from source
 
@@ -63,25 +76,12 @@ Needs Xcode 26 or later.
 swift test
 ```
 
-```bash
-./scripts/release.sh 0.1.0  # builds the tag v0.1.0 from GitHub and publishes it
-```
+The first build downloads the speaker models (about 21 MB, checked against published SHA-256s). [Development notes](docs/development.md) cover the code's layout, releases and testing a recording without a microphone.
 
-The first build downloads the speaker models (about 21 MB, checked against published SHA-256s). macOS may ask for permissions again after a rebuild.
+## License
 
-| Folder | What's in it |
-|---|---|
-| `Sources/MinutesCore` | Storage, transcripts and the MCP server's logic |
-| `Sources/MinutesAudio` | Audio handling that needs no device |
-| `Sources/Minutes` | The app |
-| `Sources/minutes-mcp` | The MCP server's entry point |
-
-To check recording without the window or a microphone, with a mono `me.wav` and `them.wav` in `/tmp/audio`:
-
-```bash
-open -W --env MINUTES_DATA_DIR=/tmp/minutes-test --stdout /dev/stdout build/Minutes.app --args --selftest-record 15 --play /tmp/audio
-```
+[MIT](LICENSE).
 
 ## Credits
 
-Speaker separation uses [FluidAudio](https://github.com/FluidInference/FluidAudio) (Apache-2.0) with Core ML models from [FluidInference/speaker-diarization-coreml](https://huggingface.co/FluidInference/speaker-diarization-coreml): modified Core ML conversions of [pyannote speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1), WeSpeaker embeddings and BUT Speech@FIT PLDA parameters, by pyannote, WeSpeaker, BUT Speech@FIT and Fluid Inference, licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/). Their LICENSE and NOTICE.md ship inside the app in `Contents/Resources/SpeakerModels/`.
+Speaker separation uses [FluidAudio](https://github.com/FluidInference/FluidAudio) (Apache-2.0), which includes [fastcluster](https://danifold.net/fastcluster.html) (BSD-2-Clause) and code based on [VBx](https://github.com/BUTSpeechFIT/VBx) (Apache-2.0), with Core ML models from [FluidInference/speaker-diarization-coreml](https://huggingface.co/FluidInference/speaker-diarization-coreml): modified Core ML conversions of [pyannote speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1), WeSpeaker embeddings and BUT Speech@FIT PLDA parameters, by pyannote, WeSpeaker, BUT Speech@FIT and Fluid Inference, licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/). The license texts ship inside the app, in `Contents/Resources/Licenses/` and, for the models, `Contents/Resources/SpeakerModels/`.
