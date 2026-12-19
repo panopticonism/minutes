@@ -1,0 +1,40 @@
+name: CI
+
+# Runs the tests and builds Minutes.app on every pull request, on the oldest macOS Minutes supports.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces the run before it
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Versions
+        run: sw_vers && xcodebuild -version && swift --version
+
+      - name: Tests
+        run: swift test
+
+      # About 21 MB, pinned to one revision in the script, so they're only downloaded when it changes
+      - name: Speaker models
+        uses: actions/cache@v6
+        with:
+          path: Models
+          key: speaker-models-${{ hashFiles('scripts/fetch-models.sh') }}
+      - name: Build Minutes.app
+        run: ./scripts/build-app.sh
+      - name: Check the app
+        run: |
+          codesign --verify --deep --strict build/Minutes.app
+          build/Minutes.app/Contents/MacOS/minutes-mcp --version
