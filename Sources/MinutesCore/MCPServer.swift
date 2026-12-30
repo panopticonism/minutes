@@ -28,6 +28,8 @@ public final class MCPServer {
 
     let store: MeetingStore
     let now: () -> Date
+    /// Links in a tool's answer came with 2025-06-18; an older client may not take one.
+    private var takesLinks = true
     /// Told the ids of the meetings each answer reveals anything of, so Ask can leave an earlier answer out
     /// once a meeting it came from is hidden.
     public var onRead: (([String]) -> Void)?
@@ -75,6 +77,7 @@ public final class MCPServer {
         switch method {
         case "initialize" where !modern:
             let asked = params["protocolVersion"] as? String ?? ""
+            takesLinks = !["2025-03-26", "2024-11-05"].contains(asked)
             result = [
                 "protocolVersion": Self.legacyVersions.contains(asked) ? asked : Self.legacyVersions[0],
                 "capabilities": ["tools": [String: Any]()],
@@ -98,8 +101,9 @@ public final class MCPServer {
             guard Self.tools.contains(where: { $0["name"] as? String == name }) else {
                 return error(id: id, code: -32602, message: "Unknown tool: \(name)")
             }
-            let out = callTool(name, arguments: args)
-            result = ["content": [["type": "text", "text": out.text]], "isError": out.isError]
+            let out = run(name, args)
+            let links = modern || takesLinks ? out.links : []
+            result = ["content": [["type": "text", "text": out.text]] + links, "isError": out.isError]
         default:
             return error(id: id, code: -32601, message: "Method not found: \(method)")
         }
@@ -127,7 +131,7 @@ public final class MCPServer {
     // MARK: Tools
 
     struct ToolError: Error { var message: String }
-    struct Output { var text: String; var isError = false }
+    struct Output { var text: String; var isError = false; var links: [[String: Any]] = [] }
 
     static let folderArg: [String: Any] = [
         "type": "string",
@@ -249,13 +253,17 @@ public final class MCPServer {
 
     /// Runs a tool in-process (the in-app chat with a local model uses this). Same rules as over MCP.
     public func callTool(_ name: String, arguments: [String: Any]) -> (text: String, isError: Bool) {
+        let out = run(name, arguments)
+        return (out.text, out.isError)
+    }
+
+    private func run(_ name: String, _ arguments: [String: Any]) -> Output {
         do {
-            let out = try call(name, arguments)
-            return (out.text, out.isError)
+            return try call(name, arguments)
         } catch let e as ToolError {
-            return (e.message, true)
+            return Output(text: e.message, isError: true)
         } catch {
-            return (error.localizedDescription, true)
+            return Output(text: error.localizedDescription, isError: true)
         }
     }
 
@@ -429,13 +437,13 @@ public final class MCPServer {
             throw ToolError(message: "Missing query")
         }
         let limit = min(max(intArg(args["limit"]) ?? 10, 1), 50)
-        let results = store.search(q, includeHidden: false, in: try scope(args))
+        let results = store.search(q, includeHidden: false, in: try scope(args), maxHitsPerMeeting: .max)
         guard !results.isEmpty else { return Output(text: "No meetings mention “\(q)”.") }
         onRead?(results.prefix(limit).map(\.meeting.id))
         var out: [String] = []
         for r in results.prefix(limit) {
             out.append("### \(r.meeting.title) (`\(r.meeting.id)`, \(folderName(of: r.meeting)), \(TranscriptFormatter.dateLine(r.meeting)))")
-            for h in r.hits {
+            for h in r.hits.prefix(5) {
                 switch h.place {
                 case .transcript:
                     out.append("- [\(TranscriptFormatter.timestamp(h.time ?? 0))] \(h.who ?? h.speaker?.label ?? ""): \(h.snippet)")
@@ -446,7 +454,19 @@ public final class MCPServer {
             out.append("")
         }
         if results.count > limit { out.append("…and \(results.count - limit) more meetings.") }
-        return Output(text: out.joined(separator: "\n"))
+        return Output(text: out.joined(separator: "\n"), links: results.prefix(limit).map(Self.link))
+    }
+
+    /// Opens the meeting in Minutes, where the words were said if they were.
+    static func link(_ r: MeetingStore.SearchResult) -> [String: Any] {
+        let hit = r.hits.first { $0.place == .transcript } ?? r.hits.first { $0.place != .title }
+        var l: [String: Any] = [
+            "type": "resource_link", "uri": Citation.url(meetingID: r.meeting.id, time: hit?.time ?? 0)?.absoluteString ?? "",
+            "name": r.meeting.id, "title": r.meeting.title, "mimeType": "text/markdown",
+            "annotations": ["lastModified": r.meeting.startedAt.formatted(.iso8601)],
+        ]
+        if let hit { l["description"] = hit.snippet }
+        return l
     }
 
     func saveSummary(_ args: [String: Any]) throws -> Output {

@@ -135,6 +135,24 @@ private func call(_ server: MCPServer, _ tool: String, _ args: [String: Any])
         #expect(store.summary(id: secret.id) == nil)
     }
 
+    @Test func searchLinksToEachMeeting() throws {
+        let store = try tempStore()
+        let m = try store.createMeeting(title: "Weekly"), secret = try store.createMeeting(title: "Secret pricing")
+        try store.updateMeeting(id: secret.id) { $0.hiddenFromClaude = true }
+        try store.saveSummary((1...6).map { "- pricing \($0)" }.joined(separator: "\n"), id: m.id)
+        try store.saveTranscript([Segment(speaker: .them, start: 65, end: 70, text: "Pricing comes later.")], id: m.id)
+        func links(_ version: String) -> [[String: Any]] {
+            let server = MCPServer(store: store)
+            _ = server.handle(message: ["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["protocolVersion": version]])
+            let r = server.handle(message: ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "search_meetings", "arguments": ["query": "pricing"]]])
+            return ((r?["result"] as? [String: Any])?["content"] as? [[String: Any]] ?? []).filter { $0["type"] as? String == "resource_link" }
+        }
+        let found = links("2025-06-18")
+        #expect(found.map { $0["name"] as? String } == [m.id])
+        #expect(found.first?["uri"] as? String == "minutes://meeting/\(m.id)?t=01:05" && found.first?["description"] as? String == "Pricing comes later.")
+        #expect(links("2024-11-05").isEmpty)
+    }
+
     @Test func accessSwitchRefusesEverything() throws {
         let store = try tempStore()
         let m = try sample(store, title: "Roadmap")
